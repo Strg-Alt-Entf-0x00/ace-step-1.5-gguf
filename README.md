@@ -1,0 +1,264 @@
+# ACE-Step 1.5 GGUF
+
+Standalone C++23 inference library for ACE-Step 1.5 GGUF models.
+
+The project is an embeddable engine, not a desktop application. It has no GUI,
+HTTP server, audio-device layer, or bundled model weights. Host applications
+provide decoded audio buffers and explicit model paths through the public API.
+
+## Features
+
+- Text-to-music, cover, repaint, and extension workflows
+- Reference-audio style and timbre conditioning
+- Base and XL model task support, including extract, lego, and complete modes
+- Audio understanding, LM planning, metadata, and constrained decoding
+- Euler, Heun, SDE, DPM3M, and STORK4 sampling
+- LoRA, LoKr, and supported DoRA adapter inference
+- CPU inference, with optional CUDA and Vulkan backends
+
+The stable public header is `include/acestep/engine.hpp`. Version `1.x` preserves
+the public API; incompatible API changes require a new major version.
+
+## Requirements
+
+- CMake 3.21 or newer
+- A C++23 compiler
+- Python 3.10 or newer for the optional model tools
+- Optional CUDA or Vulkan SDKs for accelerated builds
+- ACE-Step GGUF model files for inference
+
+Model weights, reference audio, and other upstream assets are not included.
+
+## Build and test
+
+The default configuration builds the portable CPU backend:
+
+```powershell
+cmake -S . -B build -DACESTEP_BUILD_TESTS=ON -DACESTEP_BUILD_EXAMPLES=ON
+cmake --build build --config Release --parallel 4
+ctest --test-dir build -C Release --output-on-failure
+```
+
+Enable an accelerator explicitly when its SDK and drivers are installed:
+
+```powershell
+cmake -S . -B build-cuda `
+  -DACESTEP_USE_CUDA=ON `
+  -DACESTEP_USE_VULKAN=OFF `
+  -DACESTEP_BUILD_TESTS=ON
+cmake --build build-cuda --config Release --parallel 4
+ctest --test-dir build-cuda -C Release --output-on-failure
+```
+
+The optional model-backed end-to-end test also requires a reference WAV:
+
+```powershell
+cmake -S . -B build-e2e `
+  -DACESTEP_BUILD_TESTS=ON `
+  -DACESTEP_BUILD_EXAMPLES=ON `
+  -DACESTEP_BUILD_E2E_TESTS=ON `
+  -DACESTEP_E2E_REFERENCE_AUDIO="path\to\reference.wav"
+```
+
+## Install and consume
+
+Install the library and its CMake package:
+
+```powershell
+cmake --install build --config Release --prefix dist/install
+```
+
+An installed consumer can use:
+
+```cmake
+find_package(acestep 1.0 CONFIG REQUIRED)
+target_link_libraries(my_app PRIVATE acestep::core)
+```
+
+For source integration with CMake `FetchContent`:
+
+```cmake
+include(FetchContent)
+FetchContent_Declare(
+  acestep
+  GIT_REPOSITORY https://github.com/Strg-Alt-Entf-0x00/acestep-1.5-gguf.cpp.git
+  GIT_TAG v1.0.0
+)
+FetchContent_MakeAvailable(acestep)
+
+target_link_libraries(my_app PRIVATE acestep::core)
+```
+
+Use a release tag in downstream projects rather than a moving branch.
+
+## Model files
+
+Local model assets live under `models/` and are excluded from source control:
+
+```text
+models/
+  py/                         # Original Python checkpoints
+  gguf/
+    dit/
+    lm/
+    text-encoder/
+    vae/
+```
+
+The public API takes explicit paths, so the host may use any directory layout:
+
+```cpp
+acestep::ModelPaths paths{
+    "models/gguf/lm/acestep-5Hz-lm-0.6B-Q8_0.gguf",
+    "models/gguf/text-encoder/Qwen3-Embedding-0.6B-Q8_0.gguf",
+    "models/gguf/dit/acestep-v15-turbo-Q8_0.gguf",
+    "models/gguf/vae/vae-BF16.gguf",
+};
+acestep::Engine engine(paths);
+auto result = engine.generate(request);
+```
+
+`AudioBuffer` uses interleaved stereo `float` samples; `GeneratedAudio` uses
+planar stereo `float` samples. File decoding, encoding, and audio-device
+integration belong to the host application.
+
+## Download original checkpoints and convert
+
+The Python model downloader fetches source assets from the ACE-Step Hugging Face
+repositories. It does not redistribute weights. Install the optional tool
+dependencies separately: the downloader uses
+`tools-py/models_downloader/requirements.txt`, and the converter uses
+`tools-py/models_converter/requirements.txt`. Their Windows batch wrappers
+create separate virtual environments in their respective folders and install
+only that tool's dependencies.
+
+Download the configured model catalog:
+
+```powershell
+tools-py\download_py_models.bat --model all
+```
+
+The catalog includes runtime checkpoints and auxiliary assets. The converter
+supports these 14 runtime components: the 0.6B, 1.7B, and 4B LMs; Turbo, Base,
+SFT, Shift1, Shift3, Continuous, XL-Base, XL-SFT, and XL-Turbo DiTs; the
+Qwen3-Embedding text encoder; and the VAE. Diffusers snapshots, LoRAs,
+captioning/transcription models, and other auxiliary assets remain in their
+original format.
+
+Convert all supported checkpoints to BF16:
+
+```powershell
+tools-py\convert_all_models.bat --model all
+```
+
+For the Q8_0 baseline used by the model-backed test matrix, run:
+
+```powershell
+tools-py\convert_all_models.bat --model all --quantization q8_0
+```
+
+For ready-to-use bundles with per-component formats, download the matching
+official checkpoints first, then convert a preset:
+
+```powershell
+tools-py\download_py_models.bat --model core
+tools-py\convert_all_models.bat --preset recommended
+```
+
+The `studio` preset additionally needs `lm-4B` and `dit-base`;
+`xl-studio` needs `lm-4B` and `dit-xl-base`; `lite` needs `lm-0.6B`.
+Download those sources with `download_py_models.bat --model <name>`. The
+`lite` preset uses pure `Q4_K` for Turbo. Q4_K, Q5_K, and Q6_K are generated
+with the native ggml quantizer. Build it with the project before using these
+formats:
+
+```powershell
+cmake -S . -B build -DACESTEP_BUILD_MODEL_TOOLS=ON
+cmake --build build --config Release --target acestep-gguf-quantize
+```
+
+The target is enabled by default. If using a non-default build directory, pass
+`--quantizer <path>` or set `ACESTEP_GGUF_QUANTIZER`. The converter fails if
+the native quantizer is missing or no tensor can be quantized; it never
+silently writes BF16 under a quantized filename. Tensors that are too small
+for a quantization block remain BF16, and one-dimensional vectors stay BF16
+for K-quant formats. The converter does not claim to produce the mixed
+`Q4_K_M` or `Q5_K_M` formats.
+Community-only SFT/Turbo50 weight merges are not part of the official source
+catalog and are not generated by this tool.
+
+The converter also accepts `--preset {recommended,studio,xl-studio,lite}`,
+`--model <name>`, `--input <directory>`, `--output <directory>`, `--force`,
+and these uniform tensor quantizations: `bf16`, `q8_0`, `q4_k`, `q5_k`, and
+`q6_k`. `Q4_K` and `Q5_K` are not the
+mixed `Q4_K_M` and `Q5_K_M` schemes. Unsupported Safetensors dtypes fail
+explicitly rather than producing a partial model. Q8_0 is quantized by the
+Python converter; K-quant formats use the bundled native ggml tool.
+
+All presets are generated from the official Python checkpoints; no prebuilt
+community GGUF repository is required. Model files remain subject to the
+licenses and terms published by their original repositories.
+
+## Conversion benchmarks
+
+The converter benchmark records machine/build information, conversion time,
+throughput, GGUF size, tensor count, and tensor types. It uses the converter's
+isolated Python environment and requires the source checkpoints used by each
+job. K-quant jobs also require the native quantizer to be built. Temporary
+benchmark outputs are removed by default; JSON results are written under
+`.data/benchmarks/`.
+
+For example, measure Qwen embedding Q4_K conversion three times:
+
+```powershell
+tools-py\benchmark_models.bat `
+  --job Qwen3-Embedding-0.6B:q4_k `
+  --repetitions 3 `
+  --results .data\benchmarks\qwen-q4.json `
+  --build-cache build\CMakeCache.txt
+```
+
+Use the same machine, build, and checkpoint inputs when comparing reports.
+These conversion timings do not measure inference speed or audio quality.
+
+## End-to-end and duration validation
+
+`.data/` is local and ignored by Git. Keep the fixture WAV unchanged when
+comparing end-to-end inference runs; each E2E report stores its SHA-256.
+Generate the deterministic synthetic fixture with
+`python tests\create_benchmark_reference.py`. It exercises the pipeline only;
+it is not a music-quality reference.
+
+The model-backed test also records wall time, measured WAV duration, PCM
+silence/clipping metrics, real-time factor, model filenames, request
+parameters, and output checksum in `release-e2e.json`. Configure with
+`ACESTEP_BUILD_E2E_TESTS=ON` and pass a valid PCM WAV as
+`ACESTEP_E2E_REFERENCE_AUDIO`; select the LM file with
+`ACESTEP_E2E_LM_MODEL` if it differs from the 0.6B default. Then build and run
+`ctest -R acestep_release_e2e`. Select the model filenames with
+`ACESTEP_E2E_LM_MODEL` and `ACESTEP_E2E_DIT_MODEL`; this allows the same E2E
+request to compare supported quantizations. The optional profiling build prints
+engine load, generation, and audio-understanding wall times to stderr.
+
+## Diagnostics
+
+Diagnostics are opt-in. Logging, verbose tracing, tensor dumps, and profiling
+can be enabled with CMake options:
+
+```powershell
+cmake -S . -B build-debug `
+  -DACESTEP_ENABLE_LOGGING=ON `
+  -DACESTEP_ENABLE_VERBOSE_LOGGING=ON `
+  -DACESTEP_ENABLE_DEBUG_DUMPS=ON `
+  -DACESTEP_ENABLE_PROFILING=ON
+```
+
+Normal builds keep diagnostic output disabled.
+
+## License and third-party components
+
+The library source is provided under the license in `LICENSE`. GGML, yyjson,
+model weights, reference audio, CUDA/Vulkan runtimes, and other upstream assets
+retain their respective licenses and terms. This repository does not include
+or redistribute model weights by default. Users are responsible for obtaining
+the rights required for their use and distribution.

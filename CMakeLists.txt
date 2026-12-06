@@ -1,0 +1,245 @@
+cmake_minimum_required(VERSION 3.21)
+if(POLICY CMP0194)
+    set(CMAKE_POLICY_DEFAULT_CMP0194 OLD)
+endif()
+project(acestep_gguf VERSION 1.0.0 LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 23)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+add_compile_definitions(GGML_MAX_NAME=128)
+
+option(ACESTEP_BUILD_TESTS "Build ACE-Step library tests" OFF)
+option(ACESTEP_BUILD_EXAMPLES "Build ACE-Step library examples" OFF)
+option(ACESTEP_BUILD_MODEL_TOOLS "Build native GGUF model tools" ON)
+option(ACESTEP_BUILD_SHARED "Build a shared library" OFF)
+option(ACESTEP_USE_CUDA "Enable CUDA support in GGML" OFF)
+option(ACESTEP_USE_VULKAN "Enable Vulkan support in GGML" OFF)
+option(ACESTEP_BUILD_E2E_TESTS "Enable model-backed end-to-end tests" OFF)
+option(ACESTEP_ENABLE_INSTALL "Enable install and CMake package rules" ON)
+option(ACESTEP_ENABLE_LOGGING "Enable runtime log output for diagnostic builds" OFF)
+option(ACESTEP_ENABLE_VERBOSE_LOGGING "Enable verbose runtime logging output" OFF)
+option(ACESTEP_ENABLE_DEBUG_DUMPS "Enable tensor debug-dump files for diagnostics" OFF)
+option(ACESTEP_ENABLE_PROFILING "Enable runtime profiling and benchmark summaries" OFF)
+set(ACESTEP_E2E_REFERENCE_AUDIO "" CACHE FILEPATH "16-bit PCM WAV used by the model-backed E2E test")
+set(ACESTEP_E2E_LM_MODEL "acestep-5Hz-lm-0.6B-Q8_0.gguf" CACHE STRING "LM GGUF filename used by the model-backed E2E test")
+set(ACESTEP_E2E_DIT_MODEL "acestep-v15-turbo-Q8_0.gguf" CACHE STRING "DiT GGUF filename used by the model-backed E2E test")
+
+include(FetchContent)
+
+if(WIN32)
+    set(MATH_LIBRARY "" CACHE STRING "Not needed on Windows" FORCE)
+endif()
+
+if(NOT TARGET ggml)
+    FetchContent_Declare(
+        ggml
+        GIT_REPOSITORY https://github.com/ggml-org/ggml.git
+        GIT_TAG v1.2.0
+        GIT_SHALLOW TRUE
+    )
+
+    set(GGML_CUDA ${ACESTEP_USE_CUDA} CACHE BOOL "Enable GGML CUDA backend" FORCE)
+    set(GGML_VULKAN ${ACESTEP_USE_VULKAN} CACHE BOOL "Enable GGML Vulkan backend" FORCE)
+    FetchContent_MakeAvailable(ggml)
+endif()
+
+if(NOT TARGET yyjson)
+    FetchContent_Declare(
+        yyjson
+        GIT_REPOSITORY https://github.com/ibireme/yyjson.git
+        GIT_TAG 0.13.0
+        GIT_SHALLOW TRUE
+    )
+    FetchContent_MakeAvailable(yyjson)
+endif()
+
+set(ACESTEP_SOURCES
+    src/acestep/engine.cpp
+    src/acestep/model-store.cpp
+    src/acestep/pipeline-lm.cpp
+    src/acestep/pipeline-synth.cpp
+    src/acestep/pipeline-synth-ops.cpp
+    src/acestep/pipeline-understand.cpp
+    src/acestep/request.cpp
+)
+
+if(ACESTEP_BUILD_SHARED)
+    add_library(acestep-core SHARED ${ACESTEP_SOURCES})
+else()
+    add_library(acestep-core STATIC ${ACESTEP_SOURCES})
+endif()
+
+add_library(acestep::core ALIAS acestep-core)
+set_target_properties(acestep-core PROPERTIES EXPORT_NAME core)
+
+target_include_directories(acestep-core
+    PUBLIC
+        $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+        $<INSTALL_INTERFACE:include>
+    PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+)
+
+target_link_libraries(acestep-core PUBLIC
+    $<BUILD_INTERFACE:ggml>
+    $<BUILD_INTERFACE:yyjson>
+)
+target_compile_features(acestep-core PUBLIC cxx_std_23)
+target_compile_definitions(acestep-core PRIVATE
+    ACESTEP_ENABLE_LOGGING=$<BOOL:${ACESTEP_ENABLE_LOGGING}>
+    ACESTEP_ENABLE_VERBOSE_LOGGING=$<BOOL:${ACESTEP_ENABLE_VERBOSE_LOGGING}>
+    ACESTEP_ENABLE_DEBUG_DUMPS=$<BOOL:${ACESTEP_ENABLE_DEBUG_DUMPS}>
+    ACESTEP_ENABLE_PROFILING=$<BOOL:${ACESTEP_ENABLE_PROFILING}>
+)
+
+if(ACESTEP_BUILD_MODEL_TOOLS)
+    add_executable(acestep-gguf-quantize tools/quantize_gguf.cpp)
+    target_link_libraries(acestep-gguf-quantize PRIVATE ggml)
+    target_compile_features(acestep-gguf-quantize PRIVATE cxx_std_23)
+    set_target_properties(acestep-gguf-quantize PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+    )
+    if(MSVC)
+        target_compile_options(acestep-gguf-quantize PRIVATE /W4 /permissive- /utf-8 /Zc:__cplusplus)
+        target_compile_definitions(acestep-gguf-quantize PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX _CRT_SECURE_NO_WARNINGS)
+    else()
+        target_compile_options(acestep-gguf-quantize PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+endif()
+
+if(MSVC)
+    target_compile_options(acestep-core PRIVATE /W4 /permissive- /utf-8 /Zc:__cplusplus /wd4100 /wd4505)
+    target_compile_definitions(acestep-core PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX _CRT_SECURE_NO_WARNINGS)
+else()
+    target_compile_options(acestep-core PRIVATE -Wall -Wextra -Wpedantic)
+endif()
+
+if(ACESTEP_BUILD_TESTS)
+    enable_testing()
+    add_subdirectory(tests)
+endif()
+
+if(ACESTEP_BUILD_EXAMPLES)
+    add_subdirectory(examples)
+endif()
+
+if(ACESTEP_BUILD_E2E_TESTS)
+    if(NOT ACESTEP_BUILD_EXAMPLES)
+        message(FATAL_ERROR "ACESTEP_BUILD_E2E_TESTS requires ACESTEP_BUILD_EXAMPLES=ON")
+    endif()
+    if(NOT ACESTEP_E2E_REFERENCE_AUDIO OR NOT EXISTS "${ACESTEP_E2E_REFERENCE_AUDIO}")
+        message(FATAL_ERROR "ACESTEP_BUILD_E2E_TESTS requires ACESTEP_E2E_REFERENCE_AUDIO=<existing WAV path>")
+    endif()
+    add_test(
+        NAME acestep_release_e2e
+        COMMAND powershell -NoProfile -ExecutionPolicy Bypass -File
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_release_e2e.ps1"
+            -Example "$<TARGET_FILE:acestep_generate_example>"
+            -ModelDirectory "${CMAKE_CURRENT_SOURCE_DIR}/models"
+            -ReferenceAudio "${ACESTEP_E2E_REFERENCE_AUDIO}"
+            -OutputDirectory "${CMAKE_BINARY_DIR}/e2e-output"
+            -LmModelName "${ACESTEP_E2E_LM_MODEL}"
+            -DitModelName "${ACESTEP_E2E_DIT_MODEL}"
+    )
+endif()
+
+if(ACESTEP_ENABLE_INSTALL)
+    include(CMakePackageConfigHelpers)
+    include(GNUInstallDirs)
+
+    install(TARGETS acestep-core
+        EXPORT acestepTargets
+        ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
+        LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
+        RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
+        PUBLIC_HEADER DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
+    )
+    if(ACESTEP_BUILD_MODEL_TOOLS)
+        install(TARGETS acestep-gguf-quantize
+            RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
+        )
+        foreach(ACESTEP_GGML_RUNTIME_TARGET ggml ggml-base ggml-cpu ggml-cuda ggml-vulkan)
+            if(TARGET ${ACESTEP_GGML_RUNTIME_TARGET})
+                get_target_property(ACESTEP_GGML_RUNTIME_TYPE ${ACESTEP_GGML_RUNTIME_TARGET} TYPE)
+                if(ACESTEP_GGML_RUNTIME_TYPE STREQUAL "SHARED_LIBRARY" OR
+                   ACESTEP_GGML_RUNTIME_TYPE STREQUAL "MODULE_LIBRARY")
+                    install(FILES $<TARGET_FILE:${ACESTEP_GGML_RUNTIME_TARGET}>
+                        DESTINATION ${CMAKE_INSTALL_BINDIR}
+                    )
+                endif()
+            endif()
+        endforeach()
+    endif()
+    install(DIRECTORY include/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+    install(FILES
+        "${CMAKE_CURRENT_SOURCE_DIR}/README.md"
+        "${CMAKE_CURRENT_SOURCE_DIR}/LICENSE"
+        DESTINATION .
+    )
+    if(EXISTS "${ggml_SOURCE_DIR}/LICENSE")
+        install(FILES "${ggml_SOURCE_DIR}/LICENSE"
+            DESTINATION "${CMAKE_INSTALL_DATADIR}/licenses/acestep"
+            RENAME ggml-LICENSE
+        )
+    endif()
+    if(EXISTS "${yyjson_SOURCE_DIR}/LICENSE")
+        install(FILES "${yyjson_SOURCE_DIR}/LICENSE"
+            DESTINATION "${CMAKE_INSTALL_DATADIR}/licenses/acestep"
+            RENAME yyjson-LICENSE
+        )
+    endif()
+    install(EXPORT acestepTargets
+        FILE acestepTargets.cmake
+        NAMESPACE acestep::
+        DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/acestep
+    )
+    configure_package_config_file(
+        "${CMAKE_CURRENT_SOURCE_DIR}/cmake/acestepConfig.cmake.in"
+        "${CMAKE_CURRENT_BINARY_DIR}/acestepConfig.cmake"
+        INSTALL_DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/acestep
+    )
+    write_basic_package_version_file(
+        "${CMAKE_CURRENT_BINARY_DIR}/acestepConfigVersion.cmake"
+        COMPATIBILITY SameMajorVersion
+    )
+    install(FILES
+        "${CMAKE_CURRENT_BINARY_DIR}/acestepConfig.cmake"
+        "${CMAKE_CURRENT_BINARY_DIR}/acestepConfigVersion.cmake"
+        DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/acestep
+    )
+
+    if(ACESTEP_USE_CUDA)
+        set(ACESTEP_CUDA_ROOT "")
+        if(DEFINED ENV{CUDA_PATH})
+            set(ACESTEP_CUDA_ROOT "$ENV{CUDA_PATH}")
+        elseif(DEFINED ENV{CUDA_PATH_V13_3})
+            set(ACESTEP_CUDA_ROOT "$ENV{CUDA_PATH_V13_3}")
+        endif()
+        if(ACESTEP_CUDA_ROOT)
+            file(TO_CMAKE_PATH "${ACESTEP_CUDA_ROOT}" ACESTEP_CUDA_ROOT_CMAKE)
+            file(GLOB ACESTEP_CUDA_RUNTIME_DLLS
+                "${ACESTEP_CUDA_ROOT_CMAKE}/bin/x64/cublas*.dll"
+                "${ACESTEP_CUDA_ROOT_CMAKE}/bin/x64/cudart*.dll"
+                "${ACESTEP_CUDA_ROOT_CMAKE}/bin/x64/nvJitLink*.dll"
+                "${ACESTEP_CUDA_ROOT_CMAKE}/bin/x64/nvrtc*.dll"
+            )
+            install(FILES ${ACESTEP_CUDA_RUNTIME_DLLS} DESTINATION ${CMAKE_INSTALL_BINDIR})
+        endif()
+    endif()
+endif()
+
+set(CPACK_PACKAGE_NAME "acestep-1.5-gguf")
+set(CPACK_PACKAGE_VENDOR "ACE-Step GGUF contributors")
+set(CPACK_PACKAGE_VERSION ${PROJECT_VERSION})
+set(CPACK_PACKAGE_DESCRIPTION_SUMMARY "Standalone C++ ACE-Step 1.5 GGUF inference core")
+set(CPACK_RESOURCE_FILE_README "${CMAKE_CURRENT_SOURCE_DIR}/README.md")
+set(CPACK_RESOURCE_FILE_LICENSE "${CMAKE_CURRENT_SOURCE_DIR}/LICENSE")
+set(CPACK_GENERATOR "ZIP")
+include(CPack)
+
+message(STATUS "ACE-Step GGUF core configured")
+message(STATUS "  Library: ${ACESTEP_BUILD_SHARED}")
+message(STATUS "  CUDA:    ${ACESTEP_USE_CUDA}")
+message(STATUS "  Vulkan:  ${ACESTEP_USE_VULKAN}")

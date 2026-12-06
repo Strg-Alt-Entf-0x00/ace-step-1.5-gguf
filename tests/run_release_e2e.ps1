@@ -1,0 +1,324 @@
+param(
+    [Parameter(Mandatory = $true)] [string] $Example,
+    [Parameter(Mandatory = $true)] [string] $ModelDirectory,
+    [Parameter(Mandatory = $true)] [string] $ReferenceAudio,
+    [Parameter(Mandatory = $true)] [string] $OutputDirectory,
+    [string] $LmModelName = 'acestep-5Hz-lm-0.6B-Q8_0.gguf',
+    [string] $DitModelName = 'acestep-v15-turbo-Q8_0.gguf',
+    [ValidateRange(1, 600)] [int] $DurationSeconds = 30,
+    [ValidateRange(1, 1000)] [int] $InferenceSteps = 8,
+    [string] $Caption = 'release validation electronic track',
+    [string] $Lyrics = "[Verse]`nRelease validation is running",
+    [string] $Language = 'en',
+    [ValidateRange(30, 300)] [int] $Bpm = 120,
+    [string] $Key = 'C major',
+    [string] $Meter = '4/4',
+    [ValidateSet('vocal', 'instrumental')] [string] $Mode = 'vocal',
+    [long] $Seed = 123456,
+    [double] $GuidanceScale = 1.0,
+    [double] $Shift = 1.0,
+    [bool] $Thinking = $true
+)
+
+$ErrorActionPreference = 'Stop'
+New-Item -ItemType Directory -Force -Path $OutputDirectory | Out-Null
+$output = Join-Path $OutputDirectory 'release-e2e.wav'
+$reportPath = Join-Path $OutputDirectory 'release-e2e.json'
+function Find-Model([string] $name) {
+    $match = Get-ChildItem -LiteralPath $ModelDirectory -Recurse -File -Filter $name | Select-Object -First 1
+    if ($null -eq $match) { throw "Required model is missing: $name" }
+    return $match.FullName
+}
+
+function Get-TextSha256([string] $value) {
+    $hasher = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $digest = $hasher.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($value))
+        return [BitConverter]::ToString($digest).Replace('-', '')
+    } finally {
+        $hasher.Dispose()
+    }
+}
+
+function Get-Pcm16WavMetrics([string] $path) {
+    $stream = [System.IO.File]::OpenRead($path)
+    $reader = [System.IO.BinaryReader]::new($stream)
+    try {
+        if ([System.Text.Encoding]::ASCII.GetString($reader.ReadBytes(4)) -ne 'RIFF') {
+            throw "Generated output is not a RIFF file: $path"
+        }
+        [void] $reader.ReadUInt32()
+        if ([System.Text.Encoding]::ASCII.GetString($reader.ReadBytes(4)) -ne 'WAVE') {
+            throw "Generated output is not a WAVE file: $path"
+        }
+
+        $audioFormat = $null
+        $channels = $null
+        $sampleRate = $null
+        $bitsPerSample = $null
+        $dataOffset = $null
+        $dataBytes = $null
+        while ($stream.Position + 8 -le $stream.Length) {
+            $chunkName = [System.Text.Encoding]::ASCII.GetString($reader.ReadBytes(4))
+            $chunkBytes = [long] $reader.ReadUInt32()
+            $chunkStart = $stream.Position
+            if ($chunkName -eq 'fmt ') {
+                if ($chunkBytes -lt 16) { throw "Invalid WAV format chunk: $path" }
+                $audioFormat = $reader.ReadUInt16()
+                $channels = $reader.ReadUInt16()
+                $sampleRate = $reader.ReadUInt32()
+                [void] $reader.ReadUInt32()
+                [void] $reader.ReadUInt16()
+                $bitsPerSample = $reader.ReadUInt16()
+            } elseif ($chunkName -eq 'data') {
+                $dataOffset = $chunkStart
+                $dataBytes = $chunkBytes
+            }
+
+            $nextChunk = $chunkStart + $chunkBytes + ($chunkBytes % 2)
+            if ($nextChunk -gt $stream.Length) { throw "Truncated WAV chunk: $path" }
+            $stream.Position = $nextChunk
+        }
+
+        if ($null -eq $audioFormat -or $null -eq $dataOffset -or $null -eq $dataBytes) {
+            throw "WAV format or data chunk is missing: $path"
+        }
+        if ($audioFormat -ne 1 -or $bitsPerSample -ne 16 -or $channels -lt 1 -or $sampleRate -lt 1) {
+            throw "Expected PCM16 WAV output: $path"
+        }
+        if (($dataBytes % 2) -ne 0 -or ($dataOffset + $dataBytes) -gt $stream.Length) {
+            throw "Invalid PCM16 data length: $path"
+        }
+
+        $stream.Position = $dataOffset
+        $remaining = $dataBytes
+        $buffer = New-Object byte[] 65536
+        [long] $sampleCount = 0
+        [long] $nonzeroSamples = 0
+        [long] $clippedSamples = 0
+        [int] $peak = 0
+        [double] $sumSquares = 0
+        while ($remaining -gt 0) {
+            $requested = [int] [Math]::Min($buffer.Length, $remaining)
+            $read = $stream.Read($buffer, 0, $requested)
+            if ($read -ne $requested) { throw "Truncated PCM data: $path" }
+            for ($offset = 0; $offset -lt $read; $offset += 2) {
+                $sample = [BitConverter]::ToInt16($buffer, $offset)
+                $absolute = [Math]::Abs([int] $sample)
+                if ($absolute -gt $peak) { $peak = $absolute }
+                if ($sample -ne 0) { $nonzeroSamples++ }
+                if ($sample -eq -32768 -or $sample -eq 32767) { $clippedSamples++ }
+                $sumSquares += [double] $sample * $sample
+                $sampleCount++
+            }
+            $remaining -= $read
+        }
+
+        $bytesPerSecond = [double] $sampleRate * $channels * ($bitsPerSample / 8)
+        $rms = if ($sampleCount -gt 0) { [Math]::Sqrt($sumSquares / $sampleCount) } else { 0.0 }
+        return [ordered]@{
+            sample_rate_hz = [long] $sampleRate
+            channels = [int] $channels
+            bits_per_sample = [int] $bitsPerSample
+            duration_seconds = if ($bytesPerSecond -gt 0) { [Math]::Round($dataBytes / $bytesPerSecond, 3) } else { 0.0 }
+            pcm_peak_abs = $peak
+            pcm_rms = [Math]::Round($rms, 2)
+            pcm_sample_count = $sampleCount
+            pcm_nonzero_samples = $nonzeroSamples
+            pcm_clipped_samples = $clippedSamples
+            is_non_silent = ($nonzeroSamples -gt 0 -and $rms -gt 1.0)
+        }
+    } finally {
+        $reader.Dispose()
+    }
+}
+
+$lm = Find-Model $LmModelName
+$dit = Find-Model $DitModelName
+$text = Find-Model 'Qwen3-Embedding-0.6B-Q8_0.gguf'
+$vae = Find-Model 'vae-BF16.gguf'
+
+foreach ($path in @($Example, $ReferenceAudio)) {
+    if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
+        throw "Required E2E input is missing: $path"
+    }
+}
+
+$stopwatch = [System.Diagnostics.Stopwatch]::StartNew()
+$exitCode = $null
+$failure = $null
+$status = 'failed'
+$stdout = ''
+$stderr = ''
+$process = $null
+$peakWorkingSetBytes = [long] 0
+$wavMetrics = $null
+$durationTolerance = [Math]::Max(0.5, $DurationSeconds * 0.03)
+$gpuSamples = [System.Collections.Generic.List[object]]::new()
+$arguments = @(
+    $lm, $dit, $text, $vae, $ReferenceAudio, $output,
+    $Caption, $Lyrics, 'euler', $Language, $Bpm, $Key, $Meter, $DurationSeconds,
+    $Mode, $Seed, $InferenceSteps,
+    $GuidanceScale.ToString([Globalization.CultureInfo]::InvariantCulture),
+    $Shift.ToString([Globalization.CultureInfo]::InvariantCulture),
+    $(if ($Thinking) { 'thinking' } else { 'nothinking' })
+)
+$argumentString = ($arguments | ForEach-Object {
+    $value = [string] $_
+    '"' + ($value -replace '"', '\"') + '"'
+}) -join ' '
+$startInfo = [System.Diagnostics.ProcessStartInfo]::new()
+$startInfo.FileName = $Example
+$startInfo.Arguments = $argumentString
+$startInfo.WorkingDirectory = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
+$startInfo.UseShellExecute = $false
+$startInfo.CreateNoWindow = $true
+$startInfo.RedirectStandardOutput = $true
+$startInfo.RedirectStandardError = $true
+$nvidiaSmi = Get-Command nvidia-smi -ErrorAction SilentlyContinue
+try {
+    $process = [System.Diagnostics.Process]::new()
+    $process.StartInfo = $startInfo
+    [void] $process.Start()
+    $stdoutTask = $process.StandardOutput.ReadToEndAsync()
+    $stderrTask = $process.StandardError.ReadToEndAsync()
+    while (-not $process.WaitForExit(1000)) {
+        $process.Refresh()
+        $workingSetBytes = [long] $process.WorkingSet64
+        if ($workingSetBytes -gt $peakWorkingSetBytes) {
+            $peakWorkingSetBytes = $workingSetBytes
+        }
+        if ($null -ne $nvidiaSmi) {
+            $gpuStart = [System.Diagnostics.ProcessStartInfo]::new()
+            $gpuStart.FileName = $nvidiaSmi.Source
+            $gpuStart.Arguments = '--query-gpu=memory.used,utilization.gpu --format=csv,noheader,nounits'
+            $gpuStart.UseShellExecute = $false
+            $gpuStart.CreateNoWindow = $true
+            $gpuStart.RedirectStandardOutput = $true
+            $gpuStart.RedirectStandardError = $true
+            $gpuProcess = [System.Diagnostics.Process]::Start($gpuStart)
+            $gpuOutput = $gpuProcess.StandardOutput.ReadToEnd().Trim()
+            $gpuError = $gpuProcess.StandardError.ReadToEnd()
+            $gpuProcess.WaitForExit()
+            if ($gpuProcess.ExitCode -eq 0 -and $gpuOutput -match '^(\d+)\s*,\s*(\d+)') {
+                $gpuSamples.Add([pscustomobject]@{
+                    elapsed_seconds = [Math]::Round($stopwatch.Elapsed.TotalSeconds, 1)
+                    memory_used_mib = [int] $matches[1]
+                    utilization_percent = [int] $matches[2]
+                })
+            }
+            $gpuProcess.Dispose()
+        }
+    }
+    $process.WaitForExit()
+    $stdout = $stdoutTask.GetAwaiter().GetResult()
+    $stderr = $stderrTask.GetAwaiter().GetResult()
+    $stopwatch.Stop()
+    $exitCode = $process.ExitCode
+    $process.Refresh()
+    $processPeakWorkingSetBytes = [long] $process.PeakWorkingSet64
+    if ($processPeakWorkingSetBytes -gt $peakWorkingSetBytes) {
+        $peakWorkingSetBytes = $processPeakWorkingSetBytes
+    }
+    if ($stdout) { Write-Output $stdout.TrimEnd() }
+    if ($stderr) { Write-Host $stderr.TrimEnd() }
+    if ($exitCode -ne 0) {
+        throw "ACE-Step E2E example failed with exit code $exitCode"
+    }
+
+    $wavMetrics = Get-Pcm16WavMetrics $output
+    if ([Math]::Abs($wavMetrics.duration_seconds - $DurationSeconds) -gt $durationTolerance) {
+        throw "Generated duration $($wavMetrics.duration_seconds)s differs from requested $($DurationSeconds)s beyond the $durationTolerance s tolerance"
+    }
+    if (-not $wavMetrics.is_non_silent) { throw "Generated output is silent: $output" }
+    $status = 'passed'
+} catch {
+    $failure = $_.Exception.Message
+    throw
+} finally {
+    $stopwatch.Stop()
+    $outputBytes = 0
+    $generatedDurationSeconds = 0.0
+    $outputHash = $null
+    if (Test-Path -LiteralPath $output -PathType Leaf) {
+        $outputBytes = (Get-Item -LiteralPath $output).Length
+        $outputHash = (Get-FileHash -LiteralPath $output -Algorithm SHA256).Hash
+        if ($null -ne $wavMetrics) { $generatedDurationSeconds = $wavMetrics.duration_seconds }
+    }
+
+    $referenceHash = (Get-FileHash -LiteralPath $ReferenceAudio -Algorithm SHA256).Hash
+    $profileMetrics = [ordered]@{}
+    foreach ($line in ($stderr -split "`r?`n")) {
+        if ($line -match '\[Profile\]\s+(engine\.\w+)\s+elapsed_ms=([0-9.]+)') {
+            $profileMetrics[$matches[1]] = [double] $matches[2]
+        }
+    }
+    $gpuPeakMemory = $null
+    $gpuPeakUtilization = $null
+    if ($gpuSamples.Count -gt 0) {
+        $gpuPeakMemory = ($gpuSamples | Measure-Object -Property memory_used_mib -Maximum).Maximum
+        $gpuPeakUtilization = ($gpuSamples | Measure-Object -Property utilization_percent -Maximum).Maximum
+    }
+    $report = [ordered]@{
+        schema_version = 2
+        captured_at_utc = [DateTime]::UtcNow.ToString('o')
+        status = $status
+        exit_code = $exitCode
+        error = $failure
+        timing = [ordered]@{
+            elapsed_seconds = [Math]::Round($stopwatch.Elapsed.TotalSeconds, 3)
+            generated_audio_seconds = [Math]::Round($generatedDurationSeconds, 3)
+            real_time_factor = if ($generatedDurationSeconds -gt 0) {
+                [Math]::Round($stopwatch.Elapsed.TotalSeconds / $generatedDurationSeconds, 4)
+            } else { $null }
+            engine_profile_ms = $profileMetrics
+            process_peak_working_set_bytes_sampled = if ($peakWorkingSetBytes -gt 0) {
+                $peakWorkingSetBytes
+            } else { $null }
+            gpu_peak_memory_used_mib_sampled = $gpuPeakMemory
+            gpu_peak_utilization_percent_sampled = $gpuPeakUtilization
+            gpu_sample_count = $gpuSamples.Count
+            gpu_sample_interval_seconds = 1
+            pcm = $wavMetrics
+        }
+        request = [ordered]@{
+            duration_seconds = $DurationSeconds
+            duration_tolerance_seconds = [Math]::Round($durationTolerance, 3)
+            inference_steps = $InferenceSteps
+            sampler = 'euler'
+            seed = $Seed
+            language = $Language
+            bpm = $Bpm
+            key = $Key
+            meter = $Meter
+            mode = $Mode
+            thinking = $Thinking
+            lyrics_characters = $Lyrics.Length
+            lyrics_sha256 = Get-TextSha256 $Lyrics
+            guidance_scale = $GuidanceScale
+            shift = $Shift
+        }
+        models = [ordered]@{
+            lm = [System.IO.Path]::GetFileName($lm)
+            dit = [System.IO.Path]::GetFileName($dit)
+            text_encoder = [System.IO.Path]::GetFileName($text)
+            vae = [System.IO.Path]::GetFileName($vae)
+        }
+        reference = [ordered]@{
+            file = [System.IO.Path]::GetFileName($ReferenceAudio)
+            bytes = (Get-Item -LiteralPath $ReferenceAudio).Length
+            sha256 = $referenceHash
+        }
+        output = [ordered]@{
+            file = [System.IO.Path]::GetFileName($output)
+            bytes = $outputBytes
+            sha256 = $outputHash
+        }
+    }
+    [System.IO.File]::WriteAllText(
+        $reportPath,
+        ($report | ConvertTo-Json -Depth 6),
+        [System.Text.UTF8Encoding]::new($false)
+    )
+}
+Write-Output "E2E passed: $output ($outputBytes bytes, $($stopwatch.Elapsed.TotalSeconds.ToString('F3')) seconds)"

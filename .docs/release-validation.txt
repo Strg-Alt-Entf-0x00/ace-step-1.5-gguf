@@ -1,0 +1,160 @@
+ACE-Step 1.5 GGUF - Release Validation
+======================================
+Captured: 2026-12-06
+
+Summary
+-------
+The recommended CUDA inference path now converts and generates real audio with
+official source checkpoints. The Q8_0 and Q4_K Turbo paths both passed three
+fixed-seed end-to-end runs. The converter is not yet validated across every
+catalog entry or every backend, so this is not evidence that all 14 supported
+components or all hardware configurations are release-tested.
+
+Machine and build
+-----------------
+CPU: AMD Ryzen 7 9800X3D; 8 logical CPUs available to the benchmark process
+RAM: 33,396,543,488 bytes (31.1 GiB)
+GPU: NVIDIA GeForce RTX 3060, 12,288 MiB
+NVIDIA driver: 591.86
+CUDA toolkit: 13.3.73
+Python: 3.13.14; gguf Python package 0.19.0
+CMake: 4.3.2
+Generator: Visual Studio 18 2026
+ggml: v1.2.0, commit 4b32604
+Build: Release, CUDA enabled, architecture 86, profiling enabled
+
+Validation performed
+--------------------
+- CUDA Release build completed, including the example and native K-quantizer.
+- CTest: 7/7 passed, including the model-backed E2E test.
+- Converter tests: 9/9 passed with the native quantizer explicitly enabled;
+  Q4_K, Q5_K, and Q6_K synthetic conversion cases were exercised.
+- Real source checkpoints converted: VAE, Qwen3-Embedding-0.6B,
+  ACE-Step LM 1.7B, and ACE-Step Turbo DiT.
+- Real end-to-end generation completed with Turbo Q8_0 and Turbo Q4_K.
+- Both output WAVs were valid, non-silent, 30-second stereo PCM at 48 kHz.
+  Fixed seeds produced identical output checksums across the three runs for
+  each quantization.
+
+Conversion timing baseline
+--------------------------
+One run per job; times are machine-specific wall-clock seconds and are not
+statistical performance claims. The benchmark ran on Windows with the CUDA
+Release build present; checkpoint conversion itself is CPU-side. Sizes below
+are output GGUF bytes. "Native" is the ggml K-quantizer stage.
+
+Model / format                    Total s   Writer s   Native s   Output bytes
+VAE / BF16                         1.08      0.90       0.00       337,420,928
+Qwen3-Embedding-0.6B / Q8_0        6.26      6.05       0.00       638,351,488
+ACE-Step LM 1.7B / Q8_0           21.50     21.30       0.00     1,975,474,848
+ACE-Step Turbo / Q8_0              22.73     22.54       0.00     2,548,386,208
+Qwen3-Embedding-0.6B / Q4_K       27.96      1.22      26.48       340,556,096
+Qwen3-Embedding-0.6B / Q5_K       24.13      1.25      22.61       415,019,968
+Qwen3-Embedding-0.6B / Q6_K       19.66      1.23      18.17       494,137,856
+ACE-Step Turbo / Q4_K             119.85     13.02     106.34     1,352,776,032
+
+Tensor inventory from those outputs:
+- Turbo Q8_0: 672 Q8_0, 5 BF16, 1 F32 tensors.
+- Turbo Q4_K: 415 Q4_K, 262 BF16, 1 F32 tensors.
+- Qwen3 Q8_0: 310 Q8_0 tensors.
+- Qwen3 K formats: 197 tensors quantized to the selected K format; 113 BF16.
+- Small or incompatible tensors remain in their original supported formats.
+
+End-to-end inference baseline
+-----------------------------
+Fixed request: 30 seconds, 8 Euler steps, seed 123456, synthetic 48 kHz stereo
+reference WAV. LM: 1.7B Q8_0; text encoder: Qwen3-Embedding-0.6B Q8_0;
+VAE: BF16. Three runs per DiT format:
+
+Turbo Q8_0: elapsed 19.567 / 7.220 / 7.226 s; median 7.226 s; median RTF 0.2409.
+Turbo Q4_K: elapsed 11.033 / 6.825 / 6.775 s; median 6.825 s; median RTF 0.2275.
+
+The first run was a cold-start outlier; use repeated, warmed measurements for
+future comparisons. These timings do not establish sound quality or prove that
+Q4_K is perceptually equivalent to Q8_0. The synthetic reference is an
+execution fixture, not a music-quality reference. Sampled system-wide NVIDIA
+memory peaks were approximately 7,896-7,930 MiB; these are not process-only
+VRAM measurements. Process working-set samples varied with cold/warm runs.
+
+Reproducible local JSON reports (ignored by Git):
+- .data/benchmarks/release-baseline.json
+- .data/benchmarks/inference/release-e2e.json
+- .data/benchmarks/inference-q4/release-e2e.json
+- Additional repeated inference reports are in .data/benchmarks/inference-q8-run-*/
+  and .data/benchmarks/inference-q4-run-*/
+- Synthetic input SHA-256:
+  D612513FDA1BD508E00ACE0D43CA96172904E6D15C6307E905204A5E796DE2DE
+
+Multilingual lyrics and duration matrix
+---------------------------------------
+Thirteen additional model-backed cases passed on the same CUDA Release build:
+English, German, French, Spanish, Italian, Portuguese, Japanese, Chinese,
+Korean, and Russian lyrics at 30 seconds; plus English vocals requested at
+10, 30, 60, and 120 seconds. Each case used original lyrics, seed 123456,
+8 Euler steps, LM 1.7B Q8_0, Turbo DiT Q8_0, Qwen3-Embedding-0.6B Q8_0, and
+VAE BF16.
+
+All 13 outputs were non-silent, valid 48 kHz stereo PCM16 WAVs with zero
+clipped samples and unique SHA-256 checksums. The ten 30-second outputs
+measured 29.2-30.0 seconds; the English sweep measured 9.6, 29.6, 60, and
+120 seconds. The acceptance bound is max(3% of requested duration, 0.5 s):
+the largest observed absolute error was 0.8 s (2.67%) for a 30-second request,
+and 0.4 s for the 10-second request. These are execution/duration results,
+not evidence of correct pronunciation, lyric intelligibility, or musical
+quality; those require listening and/or separate quality evaluation.
+
+For the ten 30-second language cases, one-run RTF ranged from 0.2449 to
+0.2531 (median 0.2471). The English 10/60/120-second cases measured RTFs of
+0.5125/0.1830/0.1512. These single-run figures are indicative only, not a
+statistical performance baseline. Per-case JSON, WAV, logs, and the summary
+are stored locally under .data/benchmarks/multilingual-duration/ and are
+ignored by Git.
+
+Issues found and fixed during validation
+----------------------------------------
+- Runtime metadata loading accepts null_condition_emb only as BF16 or F32.
+  Q8 and native K conversion now keep that tensor as BF16. Its Q8 and Q4_K
+  payloads were compared byte-for-byte with the official BF16 source tensor.
+- The native quantizer previously used a stale data-section offset after
+  changing tensor types, corrupting retained tensors. It now reads input data
+  from the original offset and writes output at the actual metadata-writer
+  position. Regression tests verify retained tensor values for Q4_K, Q5_K,
+  and Q6_K.
+- On Windows multi-config builds, the native quantizer is emitted beside the
+  ggml runtime DLLs so the converter can launch it without a missing-DLL error.
+
+Support and validation limits
+-----------------------------
+The converter catalog declares 14 runtime components: three LMs, nine DiT
+variants, Qwen3-Embedding, and the VAE. This validation used real weights for
+only the VAE, Qwen3-Embedding-0.6B, the 1.7B LM, and Turbo DiT. Other catalog
+variants, Q5_K/Q6_K Turbo inference, CPU-only inference, and Vulkan inference
+were not validated in this run.
+
+Supported output schemes include BF16, Q8_0, Q4_K, Q5_K, and Q6_K. The
+converter does not implement mixed Q4_K_M or Q5_K_M, and does not include
+community-only weight merges. A passing conversion or model-load test does not
+substitute for a full generation and quality check for every variant.
+
+Downloader, provenance, and licensing
+-------------------------------------
+The foreign prebuilt-GGUF downloader is no longer in the active tool path; its
+files remain only in the local, Git-ignored .archive directory and will not be
+present in a fresh clone. The active workflow converts user-obtained official
+Python checkpoints. The local archive should not be restored to the release
+without a separate provenance, license, checksum, and reproducibility review.
+
+Removing a downloader does not remove obligations associated with model
+weights or derived files. Each upstream model retains its own terms. Do not
+ship third-party weights or community merges until their source, license,
+redistribution rights, checksums, and reproducible merge recipe are reviewed.
+
+Release assessment
+------------------
+The tested recommended CUDA Q8 path and a real Turbo Q4_K path are operational,
+and the native K-quantizer now preserves retained tensor data in regression
+tests. Keep the downloader archived and exclude model weights from releases.
+Before claiming complete support, run a real conversion and loader/E2E matrix
+for all 14 catalog entries, test supported backends separately, collect
+repeated benchmarks with a documented warm-up policy, and review upstream
+model licenses and any proposed community merges.
