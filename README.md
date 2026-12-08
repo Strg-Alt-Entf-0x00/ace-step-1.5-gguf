@@ -81,15 +81,15 @@ For source integration with CMake `FetchContent`:
 include(FetchContent)
 FetchContent_Declare(
   acestep
-  GIT_REPOSITORY https://github.com/Strg-Alt-Entf-0x00/acestep-1.5-gguf.cpp.git
-  GIT_TAG v1.0.0
+  GIT_REPOSITORY https://github.com/Strg-Alt-Entf-0x00/ace-step-1.5-gguf.git
+  GIT_TAG main
 )
 FetchContent_MakeAvailable(acestep)
 
 target_link_libraries(my_app PRIVATE acestep::core)
 ```
 
-Use a release tag in downstream projects rather than a moving branch.
+This example follows the latest `main` commit. For reproducible downstream builds, use a tested release tag or commit instead.
 
 ## Model files
 
