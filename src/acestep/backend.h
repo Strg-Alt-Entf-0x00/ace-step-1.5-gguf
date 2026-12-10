@@ -7,6 +7,10 @@
 
 #include "ggml-backend.h"
 
+#ifdef SINFONAI_GGML_BACKEND_LOAD_HOOK
+extern "C" void sinfonai_ggml_backend_load_all_once(void);
+#endif
+
 #include <cstdio>
 #include <cstdlib>
 #include <cstdint>
@@ -124,21 +128,25 @@ static BackendPair backend_init(const char * label) {
         return g_backend_cache;
     }
 
+#ifdef SINFONAI_GGML_BACKEND_LOAD_HOOK
+    sinfonai_ggml_backend_load_all_once();
+#else
     ggml_backend_load_all();
+#endif
     BackendPair bp = {};
 
     // GGML_BACKEND env var: force a specific device instead of auto-best.
     // Device names: CUDA0, Vulkan0, CPU, BLAS (see ggml_backend_dev_name).
     const char * force_backend = std::getenv("GGML_BACKEND");
-    if (force_backend) {
+    if (force_backend && *force_backend) {
         bp.backend = ggml_backend_init_by_name(force_backend, nullptr);
         if (!bp.backend) {
-            fprintf(stderr, "[Load] FATAL: GGML_BACKEND=%s not found. Available:", force_backend);
+            fprintf(stderr, "[Load] WARN: GGML_BACKEND=%s not found; falling back to best available. Available:", force_backend);
             for (size_t i = 0; i < ggml_backend_dev_count(); i++) {
                 fprintf(stderr, " %s", ggml_backend_dev_name(ggml_backend_dev_get(i)));
             }
             fprintf(stderr, "\n");
-            exit(1);
+            bp.backend = ggml_backend_init_best();
         }
     } else {
         bp.backend = ggml_backend_init_best();

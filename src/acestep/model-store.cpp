@@ -13,6 +13,7 @@
 #include "model-store.h"
 
 #include "gguf-weights.h"
+#include "model-store-budget.h"
 #include "timer.h"
 
 #include <cassert>
@@ -108,12 +109,46 @@ struct ModelStore {
 // one we are about to load. Aborts if any conflicting module still has
 // refcount > 0: that would mean two mutually exclusive modules are live at
 // once, which violates the contract in STRICT mode.
+static bool policy_retains(EvictPolicy policy, ModelKind kind) {
+    switch (policy) {
+        case EVICT_VAE_DECODER:
+        case EVICT_TEXT_ENCODER_VAE_DECODER:
+        case EVICT_VAE_DECODER_CONDITION_ENCODER:
+        case EVICT_TEXT_ENCODER_VAE_DECODER_CONDITION_ENCODER:
+            if (kind == MODEL_VAE_DEC) return true;
+            break;
+        default:
+            break;
+    }
+    switch (policy) {
+        case EVICT_TEXT_ENCODER:
+        case EVICT_TEXT_ENCODER_VAE_DECODER:
+        case EVICT_TEXT_ENCODER_CONDITION_ENCODER:
+        case EVICT_TEXT_ENCODER_VAE_DECODER_CONDITION_ENCODER:
+            if (kind == MODEL_TEXT_ENC) return true;
+            break;
+        default:
+            break;
+    }
+    switch (policy) {
+        case EVICT_CONDITION_ENCODER:
+        case EVICT_VAE_DECODER_CONDITION_ENCODER:
+        case EVICT_TEXT_ENCODER_CONDITION_ENCODER:
+        case EVICT_TEXT_ENCODER_VAE_DECODER_CONDITION_ENCODER:
+            if (kind == MODEL_COND_ENC) return true;
+            break;
+        default:
+            break;
+    }
+    return false;
+}
+
 static void evict_all_except(ModelStore * s, const ModelKey & keep) {
     for (auto it = s->gpu.begin(); it != s->gpu.end();) {
         ModelKeyEq eq;
-        const bool preserveVaeDecoder = s->policy == EVICT_VAE_DECODER &&
-                                        it->first.kind == MODEL_VAE_DEC && keep.kind != MODEL_VAE_DEC;
-        if (eq(it->first, keep) || preserveVaeDecoder) {
+        const bool preserveCachedModule = policy_retains(s->policy, it->first.kind) &&
+                                          keep.kind != it->first.kind;
+        if (eq(it->first, keep) || preserveCachedModule) {
             ++it;
             continue;
         }
@@ -164,8 +199,20 @@ template <typename T> static T * cache_hit(ModelStore * s, const ModelKey & k) {
 ModelStore * store_create(EvictPolicy policy) {
     auto * s  = new ModelStore();
     s->policy = policy;
-    const char * policy_name = policy == EVICT_STRICT ? "STRICT" :
-                               policy == EVICT_NEVER ? "NEVER" : "VAE_DECODER_CACHE";
+    const char * policy_name = "STRICT";
+    switch (policy) {
+        case EVICT_NEVER: policy_name = "NEVER"; break;
+        case EVICT_VAE_DECODER: policy_name = "VAE_DECODER_CACHE"; break;
+        case EVICT_TEXT_ENCODER: policy_name = "TEXT_ENCODER_CACHE"; break;
+        case EVICT_TEXT_ENCODER_VAE_DECODER: policy_name = "TEXT_ENCODER_VAE_DECODER_CACHE"; break;
+        case EVICT_CONDITION_ENCODER: policy_name = "CONDITION_ENCODER_CACHE"; break;
+        case EVICT_VAE_DECODER_CONDITION_ENCODER: policy_name = "VAE_DECODER_CONDITION_ENCODER_CACHE"; break;
+        case EVICT_TEXT_ENCODER_CONDITION_ENCODER: policy_name = "TEXT_ENCODER_CONDITION_ENCODER_CACHE"; break;
+        case EVICT_TEXT_ENCODER_VAE_DECODER_CONDITION_ENCODER:
+            policy_name = "TEXT_ENCODER_VAE_DECODER_CONDITION_ENCODER_CACHE";
+            break;
+        case EVICT_STRICT: break;
+    }
     fprintf(stderr, "[Store] Created (policy=%s)\n", policy_name);
     return s;
 }
@@ -275,6 +322,40 @@ static size_t bytes_of_fsq_tok(const TokGGML * m) {
 
 static size_t bytes_of_fsq_detok(const DetokGGML * m) {
     return m && m->wctx.buffer ? ggml_backend_buffer_get_size(m->wctx.buffer) : 0;
+}
+
+static bool cached_gpu_module_has_headroom(ModelKind kind,
+                                           void *    ptr,
+                                           size_t *  free_bytes,
+                                           size_t *  total_bytes) {
+    ggml_backend_t backend = nullptr;
+    switch (kind) {
+        case MODEL_TEXT_ENC: backend = static_cast<Qwen3GGML *>(ptr)->backend; break;
+        case MODEL_COND_ENC: backend = static_cast<CondGGML *>(ptr)->backend; break;
+        default: return true;
+    }
+
+    if (!backend) {
+        return false;
+    }
+    ggml_backend_dev_t device = ggml_backend_get_device(backend);
+    if (!device) {
+        return false;
+    }
+    if (ggml_backend_dev_type(device) == GGML_BACKEND_DEVICE_TYPE_CPU) {
+        return true;
+    }
+
+    size_t available = 0;
+    size_t total = 0;
+    ggml_backend_dev_memory(device, &available, &total);
+    if (free_bytes) {
+        *free_bytes = available;
+    }
+    if (total_bytes) {
+        *total_bytes = total;
+    }
+    return acestep::detail::gpu_cache_headroom_sufficient(available, total);
 }
 
 Qwen3LM * store_require_lm(ModelStore * s, const ModelKey & k) {
@@ -443,13 +524,35 @@ void store_release(ModelStore * s, void * handle) {
     GpuEntry & e = gpu_it->second;
     assert(e.refcount > 0);
     e.refcount--;
-    const bool retainVaeDecoder = s->policy == EVICT_VAE_DECODER && hit->second.kind == MODEL_VAE_DEC;
-    if (e.refcount == 0 && s->policy != EVICT_NEVER && !retainVaeDecoder) {
+    bool retainCachedModule = policy_retains(s->policy, hit->second.kind);
+    size_t freeBytes = 0;
+    size_t totalBytes = 0;
+    if (e.refcount == 0 && s->policy != EVICT_NEVER && retainCachedModule &&
+        (hit->second.kind == MODEL_TEXT_ENC || hit->second.kind == MODEL_COND_ENC) &&
+        !cached_gpu_module_has_headroom(hit->second.kind, e.ptr, &freeBytes, &totalBytes)) {
+        const size_t requiredBytes = acestep::detail::gpu_cache_minimum_free_bytes(totalBytes);
+        fprintf(stderr,
+                "[Store] Skip %s cache: GPU free %.2f / %.2f GiB; require %.2f GiB headroom\n",
+                e.label,
+                (double) freeBytes / (1024.0 * 1024.0 * 1024.0),
+                (double) totalBytes / (1024.0 * 1024.0 * 1024.0),
+                (double) requiredBytes / (1024.0 * 1024.0 * 1024.0));
+        retainCachedModule = false;
+    } else if (e.refcount == 0 && retainCachedModule && totalBytes > 0) {
+        const size_t requiredBytes = acestep::detail::gpu_cache_minimum_free_bytes(totalBytes);
+        fprintf(stderr,
+                "[Store] GPU cache headroom for %s: %.2f / %.2f GiB free; require %.2f GiB\n",
+                e.label,
+                (double) freeBytes / (1024.0 * 1024.0 * 1024.0),
+                (double) totalBytes / (1024.0 * 1024.0 * 1024.0),
+                (double) requiredBytes / (1024.0 * 1024.0 * 1024.0));
+    }
+    if (e.refcount == 0 && s->policy != EVICT_NEVER && !retainCachedModule) {
         fprintf(stderr, "[Store] Unload %s (%.1f MB)\n", e.label, (float) e.bytes / (1024.0f * 1024.0f));
         e.deleter(e.ptr);
         s->handle_to_key.erase(hit);
         s->gpu.erase(gpu_it);
-    } else if (e.refcount == 0 && retainVaeDecoder) {
+    } else if (e.refcount == 0 && retainCachedModule) {
         fprintf(stderr, "[Store] Cache %s (%.1f MB)\n", e.label, (float) e.bytes / (1024.0f * 1024.0f));
     }
 }

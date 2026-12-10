@@ -24,6 +24,10 @@ add_executable(acestep_philox_test test_philox.cpp)
 target_include_directories(acestep_philox_test PRIVATE ${CMAKE_SOURCE_DIR}/src/acestep)
 add_test(NAME acestep_philox_test COMMAND acestep_philox_test)
 
+add_executable(acestep_cache_budget_test test_cache_budget.cpp)
+target_include_directories(acestep_cache_budget_test PRIVATE ${CMAKE_SOURCE_DIR}/src/acestep)
+add_test(NAME acestep_cache_budget_test COMMAND acestep_cache_budget_test)
+
 set(ACESTEP_TEST_RUNTIME_DLLS)
 foreach(ACESTEP_RUNTIME_TARGET ggml yyjson ggml-base ggml-cpu ggml-cuda ggml-vulkan)
 	if(TARGET ${ACESTEP_RUNTIME_TARGET})
@@ -63,6 +67,7 @@ foreach(ACESTEP_TEST_TARGET
 	acestep_dit_matrix
 	acestep_solver_test
 	acestep_philox_test
+	acestep_cache_budget_test
 )
 	add_custom_command(TARGET ${ACESTEP_TEST_TARGET} POST_BUILD
 		COMMAND ${CMAKE_COMMAND} -E copy_if_different
@@ -102,5 +107,8 @@ set_tests_properties(acestep_solver_test PROPERTIES
 	ENVIRONMENT "PATH=${ACESTEP_TEST_RUNTIME_PATH_STRING};$ENV{PATH}"
 )
 set_tests_properties(acestep_philox_test PROPERTIES
+	ENVIRONMENT "PATH=${ACESTEP_TEST_RUNTIME_PATH_STRING};$ENV{PATH}"
+)
+set_tests_properties(acestep_cache_budget_test PROPERTIES
 	ENVIRONMENT "PATH=${ACESTEP_TEST_RUNTIME_PATH_STRING};$ENV{PATH}"
 )

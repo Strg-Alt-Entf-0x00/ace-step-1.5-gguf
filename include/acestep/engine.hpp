@@ -18,6 +18,8 @@ struct ModelPaths {
 
 struct EngineOptions {
     bool keep_loaded = false;
+    bool keep_text_encoder_loaded = false;
+    bool keep_condition_encoder_loaded = false;
     bool keep_vae_decoder_loaded = false;
     bool use_flash_attention = true;
     bool use_batch_cfg = true;

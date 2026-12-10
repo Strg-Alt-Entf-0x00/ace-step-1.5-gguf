@@ -18,6 +18,19 @@
 //       Retain only the small VAE decoder weight buffer between requests;
 //       every other module remains strict and mutually exclusive with peers.
 //
+//   EVICT_TEXT_ENCODER
+//       Retain only the text encoder weights between requests. This is an
+//       opt-in cache for devices with measured VRAM headroom.
+//
+//   EVICT_TEXT_ENCODER_VAE_DECODER
+//       Retain the text encoder and VAE decoder weights between requests;
+//       every other module remains strict and mutually exclusive with peers.
+//
+//   Any *_CONDITION_ENCODER policy
+//       Retain the conditional encoder weights between requests, optionally
+//       together with the text encoder and/or VAE decoder. Graphs, schedulers,
+//       and activation buffers are still released after each inference stage.
+//
 //   invariant held under BOTH policies
 //       Exactly ONE LM instance for the whole process. ace_lm (generate)
 //       and ace_understand must share the same LM: duplicating it would
@@ -90,6 +103,12 @@ enum EvictPolicy {
     EVICT_STRICT,  // default: at most one GPU module resident at a time
     EVICT_NEVER,   // --keep-loaded: never evict, accumulate
     EVICT_VAE_DECODER, // keep only VAE decoder weights resident between uses
+    EVICT_TEXT_ENCODER, // keep only text encoder weights resident between uses
+    EVICT_TEXT_ENCODER_VAE_DECODER, // retain text encoder and VAE decoder weights
+    EVICT_CONDITION_ENCODER, // retain only conditional encoder weights
+    EVICT_VAE_DECODER_CONDITION_ENCODER, // retain condition encoder and VAE decoder
+    EVICT_TEXT_ENCODER_CONDITION_ENCODER, // retain text and condition encoders
+    EVICT_TEXT_ENCODER_VAE_DECODER_CONDITION_ENCODER, // retain all three cacheable modules
 };
 
 // DiT metadata cached on the CPU: needed by text encoding and T resolution

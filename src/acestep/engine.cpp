@@ -237,8 +237,25 @@ std::expected<void, std::string> Engine::load() {
         return std::unexpected("all four model paths are required");
     }
 
-    const EvictPolicy policy = impl_->options.keep_loaded ? EVICT_NEVER :
-                               impl_->options.keep_vae_decoder_loaded ? EVICT_VAE_DECODER : EVICT_STRICT;
+    EvictPolicy policy = EVICT_STRICT;
+    if (impl_->options.keep_loaded) {
+        policy = EVICT_NEVER;
+    } else {
+        const unsigned retentionMask =
+            (impl_->options.keep_vae_decoder_loaded ? 1u : 0u) |
+            (impl_->options.keep_text_encoder_loaded ? 2u : 0u) |
+            (impl_->options.keep_condition_encoder_loaded ? 4u : 0u);
+        switch (retentionMask) {
+            case 1u: policy = EVICT_VAE_DECODER; break;
+            case 2u: policy = EVICT_TEXT_ENCODER; break;
+            case 3u: policy = EVICT_TEXT_ENCODER_VAE_DECODER; break;
+            case 4u: policy = EVICT_CONDITION_ENCODER; break;
+            case 5u: policy = EVICT_VAE_DECODER_CONDITION_ENCODER; break;
+            case 6u: policy = EVICT_TEXT_ENCODER_CONDITION_ENCODER; break;
+            case 7u: policy = EVICT_TEXT_ENCODER_VAE_DECODER_CONDITION_ENCODER; break;
+            default: break;
+        }
+    }
     impl_->store = store_create(policy);
     if (!impl_->store) {
         return std::unexpected("failed to create model store");

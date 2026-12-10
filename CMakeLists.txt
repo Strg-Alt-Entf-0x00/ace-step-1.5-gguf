@@ -22,6 +22,7 @@ option(ACESTEP_ENABLE_LOGGING "Enable runtime log output for diagnostic builds" 
 option(ACESTEP_ENABLE_VERBOSE_LOGGING "Enable verbose runtime logging output" OFF)
 option(ACESTEP_ENABLE_DEBUG_DUMPS "Enable tensor debug-dump files for diagnostics" OFF)
 option(ACESTEP_ENABLE_PROFILING "Enable runtime profiling and benchmark summaries" OFF)
+option(ACESTEP_VAE_IMPLICIT_GEMM "Enable the experimental implicit-GEMM VAE Conv1D path (changes output numerics)" OFF)
 set(ACESTEP_E2E_REFERENCE_AUDIO "" CACHE FILEPATH "16-bit PCM WAV used by the model-backed E2E test")
 set(ACESTEP_E2E_LM_MODEL "acestep-5Hz-lm-0.6B-Q8_0.gguf" CACHE STRING "LM GGUF filename used by the model-backed E2E test")
 set(ACESTEP_E2E_DIT_MODEL "acestep-v15-turbo-Q8_0.gguf" CACHE STRING "DiT GGUF filename used by the model-backed E2E test")
@@ -43,6 +44,18 @@ if(NOT TARGET ggml)
     set(GGML_CUDA ${ACESTEP_USE_CUDA} CACHE BOOL "Enable GGML CUDA backend" FORCE)
     set(GGML_VULKAN ${ACESTEP_USE_VULKAN} CACHE BOOL "Enable GGML Vulkan backend" FORCE)
     FetchContent_MakeAvailable(ggml)
+
+    if(MSVC AND GGML_BACKEND_DL AND GGML_CPU_ALL_VARIANTS)
+        # GGML v1.2.0's MSVC variant setup defines __AVX512VBMI__ for the
+        # Cannon Lake and Ice Lake kernels, but omits GGML_AVX512_VBMI from
+        # their feature-score objects. Without this, those modules can tie
+        # with Skylake-X and be selected on CPUs that lack VBMI.
+        foreach(_variant cannonlake icelake)
+            if(TARGET ggml-cpu-${_variant}-feats)
+                target_compile_definitions(ggml-cpu-${_variant}-feats PRIVATE GGML_AVX512_VBMI)
+            endif()
+        endforeach()
+    endif()
 endif()
 
 if(NOT TARGET yyjson)
@@ -92,6 +105,7 @@ target_compile_definitions(acestep-core PRIVATE
     ACESTEP_ENABLE_VERBOSE_LOGGING=$<BOOL:${ACESTEP_ENABLE_VERBOSE_LOGGING}>
     ACESTEP_ENABLE_DEBUG_DUMPS=$<BOOL:${ACESTEP_ENABLE_DEBUG_DUMPS}>
     ACESTEP_ENABLE_PROFILING=$<BOOL:${ACESTEP_ENABLE_PROFILING}>
+    ACESTEP_VAE_IMPLICIT_GEMM=$<BOOL:${ACESTEP_VAE_IMPLICIT_GEMM}>
 )
 
 if(ACESTEP_BUILD_MODEL_TOOLS)

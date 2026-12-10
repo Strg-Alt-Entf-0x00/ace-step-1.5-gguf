@@ -286,9 +286,22 @@ static struct ggml_tensor * vae_conv1d(struct ggml_context * ctx,
                                        int                   stride,
                                        int                   padding,
                                        int                   dilation) {
+#if ACESTEP_VAE_IMPLICIT_GEMM
+    // Experimental: treat 1D audio as a one-row image. The CUDA direct-
+    // convolution backend uses implicit GEMM instead of materializing im2col.
+    // This path changes output numerics and remains opt-in until perceptual
+    // quality is validated across supported backends.
+    struct ggml_tensor * y = ggml_conv_2d_direct(
+        ctx,
+        ggml_reshape_4d(ctx, w, w->ne[0], 1, w->ne[1], w->ne[2]),
+        ggml_reshape_4d(ctx, x, x->ne[0], 1, x->ne[1], 1),
+        stride, 1, padding, 0, dilation, 1);
+    y = ggml_reshape_2d(ctx, y, y->ne[0], y->ne[2]);
+#else
     struct ggml_tensor * y = ggml_conv_1d(ctx, w, x, stride, padding, dilation);
-    // ggml_conv_1d returns [OL, OC, N=1], squeeze to 2d
-    y                      = ggml_reshape_2d(ctx, y, y->ne[0], y->ne[1]);
+    // ggml_conv_1d returns [OL, OC, N=1], squeeze to 2d.
+    y = ggml_reshape_2d(ctx, y, y->ne[0], y->ne[1]);
+#endif
     if (b) {
         // bias [OC] -> [1, OC] for broadcast over OL dimension
         struct ggml_tensor * b2d = ggml_reshape_2d(ctx, b, 1, b->ne[0]);

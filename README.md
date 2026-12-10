@@ -118,6 +118,21 @@ acestep::Engine engine(paths);
 auto result = engine.generate(request);
 ```
 
+### Model residency
+
+The default model-store policy unloads inactive GPU models between pipeline
+stages. `EngineOptions::keep_text_encoder_loaded` can retain the text-encoder
+weights between requests; it can be combined with
+`EngineOptions::keep_vae_decoder_loaded`. These flags retain model weights, not
+the inference graph or its activation workspace. `keep_loaded` has precedence
+and retains every model, so callers should use it only when their device has
+measured headroom. The text-encoder cache trades roughly 1.1 GiB for about
+0.46 seconds saved on warm 30-second SinfonAI generations in one RTX 3060
+12 GiB test setup; it remains opt-in in SinfonAI on that GPU tier, with a
+minimum 11.5 GiB reported-VRAM guard. Exact run
+conditions and raw captures are recorded in
+[`.data/benchmarks/report.md`](.data/benchmarks/report.md).
+
 `AudioBuffer` uses interleaved stereo `float` samples; `GeneratedAudio` uses
 planar stereo `float` samples. File decoding, encoding, and audio-device
 integration belong to the host application.
@@ -252,6 +267,10 @@ cmake -S . -B build-debug `
   -DACESTEP_ENABLE_DEBUG_DUMPS=ON `
   -DACESTEP_ENABLE_PROFILING=ON
 ```
+
+`ACESTEP_VAE_IMPLICIT_GEMM=ON` enables an experimental VAE direct-convolution
+path for controlled backend benchmarks. It changes output numerics and remains
+off by default until perceptual quality is validated on supported backends.
 
 Normal builds keep diagnostic output disabled.
 
