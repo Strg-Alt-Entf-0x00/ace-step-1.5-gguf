@@ -237,7 +237,9 @@ std::expected<void, std::string> Engine::load() {
         return std::unexpected("all four model paths are required");
     }
 
-    impl_->store = store_create(impl_->options.keep_loaded ? EVICT_NEVER : EVICT_STRICT);
+    const EvictPolicy policy = impl_->options.keep_loaded ? EVICT_NEVER :
+                               impl_->options.keep_vae_decoder_loaded ? EVICT_VAE_DECODER : EVICT_STRICT;
+    impl_->store = store_create(policy);
     if (!impl_->store) {
         return std::unexpected("failed to create model store");
     }

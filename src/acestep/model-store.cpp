@@ -111,7 +111,9 @@ struct ModelStore {
 static void evict_all_except(ModelStore * s, const ModelKey & keep) {
     for (auto it = s->gpu.begin(); it != s->gpu.end();) {
         ModelKeyEq eq;
-        if (eq(it->first, keep)) {
+        const bool preserveVaeDecoder = s->policy == EVICT_VAE_DECODER &&
+                                        it->first.kind == MODEL_VAE_DEC && keep.kind != MODEL_VAE_DEC;
+        if (eq(it->first, keep) || preserveVaeDecoder) {
             ++it;
             continue;
         }
@@ -162,7 +164,9 @@ template <typename T> static T * cache_hit(ModelStore * s, const ModelKey & k) {
 ModelStore * store_create(EvictPolicy policy) {
     auto * s  = new ModelStore();
     s->policy = policy;
-    fprintf(stderr, "[Store] Created (policy=%s)\n", policy == EVICT_STRICT ? "STRICT" : "NEVER");
+    const char * policy_name = policy == EVICT_STRICT ? "STRICT" :
+                               policy == EVICT_NEVER ? "NEVER" : "VAE_DECODER_CACHE";
+    fprintf(stderr, "[Store] Created (policy=%s)\n", policy_name);
     return s;
 }
 
@@ -278,7 +282,7 @@ Qwen3LM * store_require_lm(ModelStore * s, const ModelKey & k) {
     if (auto * hit = cache_hit<Qwen3LM>(s, k)) {
         return hit;
     }
-    if (s->policy == EVICT_STRICT) {
+    if (s->policy != EVICT_NEVER) {
         evict_all_except(s, k);
     }
     Timer     t;
@@ -297,7 +301,7 @@ Qwen3GGML * store_require_text_enc(ModelStore * s, const ModelKey & k) {
     if (auto * hit = cache_hit<Qwen3GGML>(s, k)) {
         return hit;
     }
-    if (s->policy == EVICT_STRICT) {
+    if (s->policy != EVICT_NEVER) {
         evict_all_except(s, k);
     }
     Timer       t;
@@ -316,7 +320,7 @@ CondGGML * store_require_cond_enc(ModelStore * s, const ModelKey & k) {
     if (auto * hit = cache_hit<CondGGML>(s, k)) {
         return hit;
     }
-    if (s->policy == EVICT_STRICT) {
+    if (s->policy != EVICT_NEVER) {
         evict_all_except(s, k);
     }
     Timer      t;
@@ -335,7 +339,7 @@ DiTGGML * store_require_dit(ModelStore * s, const ModelKey & k) {
     if (auto * hit = cache_hit<DiTGGML>(s, k)) {
         return hit;
     }
-    if (s->policy == EVICT_STRICT) {
+    if (s->policy != EVICT_NEVER) {
         evict_all_except(s, k);
     }
     Timer        t;
@@ -355,7 +359,7 @@ VAEEncoder * store_require_vae_enc(ModelStore * s, const ModelKey & k) {
     if (auto * hit = cache_hit<VAEEncoder>(s, k)) {
         return hit;
     }
-    if (s->policy == EVICT_STRICT) {
+    if (s->policy != EVICT_NEVER) {
         evict_all_except(s, k);
     }
     Timer        t;
@@ -371,7 +375,7 @@ VAEGGML * store_require_vae_dec(ModelStore * s, const ModelKey & k) {
     if (auto * hit = cache_hit<VAEGGML>(s, k)) {
         return hit;
     }
-    if (s->policy == EVICT_STRICT) {
+    if (s->policy != EVICT_NEVER) {
         evict_all_except(s, k);
     }
     Timer     t;
@@ -387,7 +391,7 @@ TokGGML * store_require_fsq_tok(ModelStore * s, const ModelKey & k) {
     if (auto * hit = cache_hit<TokGGML>(s, k)) {
         return hit;
     }
-    if (s->policy == EVICT_STRICT) {
+    if (s->policy != EVICT_NEVER) {
         evict_all_except(s, k);
     }
     Timer     t;
@@ -406,7 +410,7 @@ DetokGGML * store_require_fsq_detok(ModelStore * s, const ModelKey & k) {
     if (auto * hit = cache_hit<DetokGGML>(s, k)) {
         return hit;
     }
-    if (s->policy == EVICT_STRICT) {
+    if (s->policy != EVICT_NEVER) {
         evict_all_except(s, k);
     }
     Timer       t;
@@ -439,11 +443,14 @@ void store_release(ModelStore * s, void * handle) {
     GpuEntry & e = gpu_it->second;
     assert(e.refcount > 0);
     e.refcount--;
-    if (e.refcount == 0 && s->policy == EVICT_STRICT) {
+    const bool retainVaeDecoder = s->policy == EVICT_VAE_DECODER && hit->second.kind == MODEL_VAE_DEC;
+    if (e.refcount == 0 && s->policy != EVICT_NEVER && !retainVaeDecoder) {
         fprintf(stderr, "[Store] Unload %s (%.1f MB)\n", e.label, (float) e.bytes / (1024.0f * 1024.0f));
         e.deleter(e.ptr);
         s->handle_to_key.erase(hit);
         s->gpu.erase(gpu_it);
+    } else if (e.refcount == 0 && retainVaeDecoder) {
+        fprintf(stderr, "[Store] Cache %s (%.1f MB)\n", e.label, (float) e.bytes / (1024.0f * 1024.0f));
     }
 }
 

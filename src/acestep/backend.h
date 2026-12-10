@@ -9,8 +9,17 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <cstdint>
 #include <cstring>
 #include <thread>
+#include <vector>
+
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
 
 struct BackendPair {
     ggml_backend_t backend;
@@ -22,10 +31,55 @@ struct BackendPair {
 static BackendPair g_backend_cache = {};
 static int         g_backend_refs  = 0;
 
-// Physical core count heuristic (logical / 2 for HT/SMT).
-// Used for GGML CPU thread count: GEMM shares SIMD units across hyperthreads,
-// so one thread per physical core is optimal.
+#ifdef _WIN32
+static int backend_cpu_physical_core_count(void) {
+    DWORD bytes = 0;
+    if (GetLogicalProcessorInformationEx(RelationProcessorCore, nullptr, &bytes) ||
+        GetLastError() != ERROR_INSUFFICIENT_BUFFER || bytes == 0) {
+        return 0;
+    }
+
+    std::vector<uint8_t> records(bytes);
+    if (!GetLogicalProcessorInformationEx(
+            RelationProcessorCore,
+            reinterpret_cast<PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX>(records.data()),
+            &bytes)) {
+        return 0;
+    }
+
+    int cores = 0;
+    const DWORD headerBytes = sizeof(DWORD) + sizeof(LOGICAL_PROCESSOR_RELATIONSHIP);
+    for (DWORD offset = 0; offset + headerBytes <= bytes;) {
+        const auto * record = reinterpret_cast<const SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX *>(records.data() + offset);
+        if (record->Size < headerBytes || offset + record->Size > bytes) {
+            break;
+        }
+        if (record->Relationship == RelationProcessorCore) {
+            ++cores;
+        }
+        offset += record->Size;
+    }
+    return cores;
+}
+#endif
+
+// Respect an explicit application thread limit; otherwise use one worker per
+// physical core when Windows topology is available, with a conservative fallback.
 static int backend_cpu_n_threads(void) {
+    const char * requested = std::getenv("ACESTEP_CPU_THREADS");
+    if (requested && *requested) {
+        char * end = nullptr;
+        const long parsed = std::strtol(requested, &end, 10);
+        if (end != requested && *end == '\0' && parsed > 0) {
+            return parsed > 128 ? 128 : (int) parsed;
+        }
+    }
+#ifdef _WIN32
+    const int physicalCores = backend_cpu_physical_core_count();
+    if (physicalCores > 0) {
+        return physicalCores > 128 ? 128 : physicalCores;
+    }
+#endif
     int n = (int) std::thread::hardware_concurrency() / 2;
     return n > 0 ? n : 1;
 }

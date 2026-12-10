@@ -14,6 +14,10 @@
 //       construction, because only one module is ever loaded. No special
 //       case needed.
 //
+//   EVICT_VAE_DECODER
+//       Retain only the small VAE decoder weight buffer between requests;
+//       every other module remains strict and mutually exclusive with peers.
+//
 //   invariant held under BOTH policies
 //       Exactly ONE LM instance for the whole process. ace_lm (generate)
 //       and ace_understand must share the same LM: duplicating it would
@@ -85,6 +89,7 @@ struct ModelKey {
 enum EvictPolicy {
     EVICT_STRICT,  // default: at most one GPU module resident at a time
     EVICT_NEVER,   // --keep-loaded: never evict, accumulate
+    EVICT_VAE_DECODER, // keep only VAE decoder weights resident between uses
 };
 
 // DiT metadata cached on the CPU: needed by text encoding and T resolution

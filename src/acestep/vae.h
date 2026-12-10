@@ -381,6 +381,15 @@ static int vae_ggml_compute(VAEGGML *     m,
                             int           T_latent,  // window length to decode
                             int           win_start = 0) {     // offset into latent
 
+    if (!m->sched) {
+        BackendPair bp{m->backend, m->cpu_backend};
+        m->sched = backend_sched_new(bp, 8192);
+        if (!m->sched) {
+            fprintf(stderr, "[VAE] FATAL: failed to recreate decode scheduler\n");
+            return -1;
+        }
+    }
+
     // Build graph only when T_latent changes (cached for tiled decode reuse)
     if (m->graph_T != T_latent) {
         if (m->graph_ctx) {
@@ -445,6 +454,31 @@ static int vae_ggml_compute(VAEGGML *     m,
     return (int) m->graph_output->ne[0];
 }
 
+// Drop graph metadata and scheduler-owned activation buffers after a complete
+// decode while keeping the small VAE weight buffer available for the next job.
+// The scheduler's allocator retains large GPU work buffers until it is freed;
+// keeping only VAE weights must not keep those activation buffers resident.
+static void vae_ggml_release_decode_workspace(VAEGGML * m) {
+    if (m->sched) {
+        ggml_backend_sched_reset(m->sched);
+    }
+    if (m->graph_ctx) {
+        ggml_free(m->graph_ctx);
+        m->graph_ctx = nullptr;
+    }
+    m->graph_buf_storage.clear();
+    m->graph_buf = nullptr;
+    m->graph = nullptr;
+    m->graph_input = nullptr;
+    m->graph_output = nullptr;
+    m->graph_T = 0;
+    std::vector<float>().swap(m->scratch_in);
+    if (m->sched) {
+        ggml_backend_sched_free(m->sched);
+        m->sched = nullptr;
+    }
+}
+
 // Decode API: latent [T_latent, 64] -> audio [2, T_audio] flat.
 // Returns T_audio (or -1 on error).
 static int vae_ggml_decode(VAEGGML * m, const float * latent, int T_latent, float * audio_out, int max_T_audio) {
@@ -488,7 +522,9 @@ static int vae_ggml_decode_tiled(VAEGGML *     m,
 
     // Short sequence: decode directly
     if (T_latent <= chunk_size) {
-        return vae_ggml_decode(m, latent, T_latent, audio_out, max_T_audio);
+        const int T_audio = vae_ggml_decode(m, latent, T_latent, audio_out, max_T_audio);
+        vae_ggml_release_decode_workspace(m);
+        return T_audio;
     }
 
     int stride    = chunk_size - 2 * overlap;
@@ -503,6 +539,7 @@ static int vae_ggml_decode_tiled(VAEGGML *     m,
     for (int i = 0; i < num_steps; i++) {
         if (cancel && cancel(cancel_data)) {
             fprintf(stderr, "[VAE] Cancelled at tile %d/%d\n", i, num_steps);
+            vae_ggml_release_decode_workspace(m);
             return -1;
         }
         // Core range in latent frames (the part we keep)
@@ -527,6 +564,7 @@ static int vae_ggml_decode_tiled(VAEGGML *     m,
         int tile_T = vae_ggml_compute(m, latent, win_len, win_start);
         if (tile_T < 0) {
             fprintf(stderr, "[VAE] FATAL: tile %d decode failed\n", i);
+            vae_ggml_release_decode_workspace(m);
             return -1;
         }
 
@@ -551,6 +589,7 @@ static int vae_ggml_decode_tiled(VAEGGML *     m,
         // Check output bounds
         if (audio_write_pos + core_len > max_T_audio) {
             fprintf(stderr, "[VAE] FATAL: tiled output exceeds max_T_audio\n");
+            vae_ggml_release_decode_workspace(m);
             return -1;
         }
 
@@ -569,6 +608,7 @@ static int vae_ggml_decode_tiled(VAEGGML *     m,
     fprintf(stderr, "[VAE] Tiled decode done: %d tiles -> T_audio=%d (%.2fs @ 48kHz)\n", num_steps, audio_write_pos,
             (float) audio_write_pos / 48000.0f);
 
+    vae_ggml_release_decode_workspace(m);
     return audio_write_pos;
 }
 
