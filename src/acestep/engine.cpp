@@ -416,6 +416,7 @@ std::expected<GenerationResult, std::string> Engine::generate(
         GeneratedAudio output;
         output.sample_rate = audio[index].sample_rate;
         output.seed = static_cast<int>(requests[index].seed);
+        output.lyrics = requests[index].lyrics;
         output.planar_stereo.assign(audio[index].samples,
                                     audio[index].samples + audio[index].n_samples * 2);
         result.audios.push_back(std::move(output));

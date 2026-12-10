@@ -107,6 +107,8 @@ struct GeneratedAudio {
     std::vector<float> planar_stereo;
     int sample_rate = 48000;
     int seed = -1;
+    // Resolved lyric text from the LM planner for this specific take, when available.
+    std::string lyrics;
 };
 
 struct GenerationResult {
