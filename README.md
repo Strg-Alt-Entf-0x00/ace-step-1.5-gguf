@@ -225,11 +225,11 @@ benchmark outputs are removed by default; JSON results are written under
 For example, measure Qwen embedding Q4_K conversion three times:
 
 ```powershell
-tools-py\benchmark_models.bat `
+tools-py\acestep_benchmark_models.bat `
   --job Qwen3-Embedding-0.6B:q4_k `
   --repetitions 3 `
   --results .data\benchmarks\qwen-q4.json `
-  --build-cache build\CMakeCache.txt
+  --build-cache .builds\release-check\CMakeCache.txt
 ```
 
 Use the same machine, build, and checkpoint inputs when comparing reports.

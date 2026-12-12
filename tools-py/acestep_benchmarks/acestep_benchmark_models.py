@@ -21,14 +21,15 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
-CONVERTER_DIRECTORY = Path(__file__).resolve().parent
+CONVERTER_DIRECTORY = PROJECT_ROOT / "tools-py" / "acestep_models_converter"
+sys.path.insert(0, str(CONVERTER_DIRECTORY))
 
 import gguf
 
-import convert_models as converter
+import acestep_convert_models as converter
 
 
-CONVERTER_PATH = CONVERTER_DIRECTORY / "convert_models.py"
+CONVERTER_PATH = CONVERTER_DIRECTORY / "acestep_convert_models.py"
 DEFAULT_WORK_ROOT = PROJECT_ROOT / ".data" / "benchmarks" / ".work"
 
 
