@@ -142,8 +142,8 @@ integration belong to the host application.
 The Python model downloader fetches source assets from the ACE-Step Hugging Face
 repositories. It does not redistribute weights. Install the optional tool
 dependencies separately: the downloader uses
-`tools-py/models_converter/requirements.txt`. Their Windows batch wrappers
 `tools-py/acestep_models_downloader/requirements.txt`, and the converter uses
+`tools-py/acestep_models_converter/requirements.txt`. Their Windows batch wrappers
 create separate virtual environments in their respective folders and install
 only that tool's dependencies.
 
@@ -163,21 +163,21 @@ original format.
 Convert all supported checkpoints to BF16:
 
 ```powershell
-tools-py\convert_all_models.bat --model all
+tools-py\acestep_convert_all_models.bat --model all
 ```
 
 For the Q8_0 baseline used by the model-backed test matrix, run:
 
 ```powershell
-tools-py\convert_all_models.bat --model all --quantization q8_0
+tools-py\acestep_convert_all_models.bat --model all --quantization q8_0
 ```
 
 For ready-to-use bundles with per-component formats, download the matching
 official checkpoints first, then convert a preset:
 
 ```powershell
-tools-py\convert_all_models.bat --preset recommended
 tools-py\acestep_download_models_py.bat --model core
+tools-py\acestep_convert_all_models.bat --preset recommended
 ```
 
 The `studio` preset additionally needs `lm-4B` and `dit-base`;

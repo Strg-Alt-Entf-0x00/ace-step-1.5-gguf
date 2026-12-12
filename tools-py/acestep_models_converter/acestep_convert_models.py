@@ -21,8 +21,8 @@ import gguf
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
-DEFAULT_INPUT = PROJECT_ROOT / "models" / "py"
-DEFAULT_OUTPUT = PROJECT_ROOT / "models" / "gguf"
+DEFAULT_INPUT = PROJECT_ROOT / ".models" / "py"
+DEFAULT_OUTPUT = PROJECT_ROOT / ".models" / "gguf"
 BF16 = gguf.GGMLQuantizationType.BF16
 QUANTIZATIONS = {
     "bf16": BF16,
@@ -108,11 +108,22 @@ def find_native_quantizer(explicit: Path | None = None) -> Path | None:
     if installed:
         return Path(installed).resolve()
 
-    candidates = (
-        PROJECT_ROOT / "build" / QUANTIZER_NAME,
-        PROJECT_ROOT / "build" / "Release" / QUANTIZER_NAME,
-        PROJECT_ROOT / "build" / "bin" / QUANTIZER_NAME,
-        PROJECT_ROOT / "build" / "bin" / "Release" / QUANTIZER_NAME,
+    build_root = PROJECT_ROOT / ".builds"
+    build_dirs = (
+        sorted(path for path in build_root.iterdir() if path.is_dir())
+        if build_root.is_dir()
+        else []
+    )
+    relative_paths = (
+        Path(QUANTIZER_NAME),
+        Path("Release") / QUANTIZER_NAME,
+        Path("bin") / QUANTIZER_NAME,
+        Path("bin") / "Release" / QUANTIZER_NAME,
+    )
+    candidates = tuple(
+        build_dir / relative_path
+        for build_dir in build_dirs
+        for relative_path in relative_paths
     )
     return next((path.resolve() for path in candidates if path.is_file()), None)
 
@@ -445,8 +456,8 @@ def convert(
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Convert ACE-Step Python checkpoints to project GGUF files.")
-    parser.add_argument("--input", type=Path, default=DEFAULT_INPUT, help="Python model root (default: ./models/py)")
-    parser.add_argument("--output", type=Path, default=DEFAULT_OUTPUT, help="GGUF root (default: ./models/gguf)")
+    parser.add_argument("--input", type=Path, default=DEFAULT_INPUT, help="Python model root (default: ./.models/py)")
+    parser.add_argument("--output", type=Path, default=DEFAULT_OUTPUT, help="GGUF root (default: ./.models/gguf)")
     selection = parser.add_mutually_exclusive_group()
     selection.add_argument("--model", choices=[spec.name for spec in MODEL_SPECS] + ["all"])
     selection.add_argument("--preset", choices=tuple(PRESETS))
