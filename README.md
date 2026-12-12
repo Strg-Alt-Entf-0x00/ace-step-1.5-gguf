@@ -38,7 +38,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1
 ```
 
 Every invocation records configure, build, and test output in a timestamped
-UTF-8 log under `.logs/`. Select another profile when needed:
+UTF-8 log. Select another profile when needed:
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1 -Profile CUDA
@@ -46,8 +46,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1 -Profile DEBUG
 ```
 
 The CUDA profile requires its SDK and drivers. The optional model-backed E2E
-profile uses `.data/benchmarks/synthetic-reference.wav` by default; override
-the WAV or model filenames with the corresponding parameters:
+profile uses a deterministic synthetic reference-audio fixture by default.
+Override the WAV or model filenames with the corresponding parameters:
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1 `
@@ -62,7 +62,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1 `
 Install the library and its CMake package:
 
 ```powershell
-cmake --install .builds/release-check --config Release --prefix .dist/install
+cmake --install path\to\build --config Release --prefix path\to\install
 ```
 
 An installed consumer can use:
@@ -90,26 +90,15 @@ This example follows the latest `main` commit. For reproducible downstream build
 
 ## Model files
 
-Local model assets live under `.models/` and are excluded from source control:
-
-```text
-.models/
-  py/                         # Original Python checkpoints
-  gguf/
-    dit/
-    lm/
-    text-encoder/
-    vae/
-```
-
-The public API takes explicit paths, so the host may use any directory layout:
+The public API takes explicit model paths, so the host may use any storage
+layout:
 
 ```cpp
 acestep::ModelPaths paths{
-    ".models/gguf/lm/acestep-5Hz-lm-0.6B-Q8_0.gguf",
-    ".models/gguf/text-encoder/Qwen3-Embedding-0.6B-Q8_0.gguf",
-    ".models/gguf/dit/acestep-v15-turbo-Q8_0.gguf",
-    ".models/gguf/vae/vae-BF16.gguf",
+    "path/to/acestep-5Hz-lm-0.6B-Q8_0.gguf",
+    "path/to/Qwen3-Embedding-0.6B-Q8_0.gguf",
+    "path/to/acestep-v15-turbo-Q8_0.gguf",
+    "path/to/vae-BF16.gguf",
 };
 acestep::Engine engine(paths);
 auto result = engine.generate(request);
@@ -123,12 +112,7 @@ weights between requests; it can be combined with
 `EngineOptions::keep_vae_decoder_loaded`. These flags retain model weights, not
 the inference graph or its activation workspace. `keep_loaded` has precedence
 and retains every model, so callers should use it only when their device has
-measured headroom. The text-encoder cache trades roughly 1.1 GiB for about
-0.46 seconds saved on warm 30-second generations in one RTX 3060
-12 GiB test setup; it remains opt-in on that GPU tier, with a
-minimum 11.5 GiB reported-VRAM guard. Exact run
-conditions and raw captures are recorded in
-[`.data/benchmarks/report.md`](.data/benchmarks/report.md).
+sufficient headroom.
 
 `AudioBuffer` uses interleaved stereo `float` samples; `GeneratedAudio` uses
 planar stereo `float` samples. File decoding, encoding, and audio-device
@@ -213,11 +197,10 @@ licenses and terms published by their original repositories.
 ## Conversion benchmarks
 
 The converter benchmark records machine/build information, conversion time,
-throughput, GGUF size, tensor count, and tensor types. It uses the converter's
-isolated Python environment and requires the source checkpoints used by each
-job. K-quant jobs also require the native quantizer to be built. Temporary
-benchmark outputs are removed by default; JSON results are written under
-`.data/benchmarks/`.
+throughput, GGUF size, tensor count, and tensor types. It requires the source
+checkpoints used by each job. K-quant jobs also require the native quantizer to
+be built. Temporary benchmark outputs are removed by default; use `--results`
+to choose where to save the JSON report.
 
 For example, measure Qwen embedding Q4_K conversion three times:
 
@@ -225,8 +208,8 @@ For example, measure Qwen embedding Q4_K conversion three times:
 tools-py\acestep_benchmark_models.bat `
   --job Qwen3-Embedding-0.6B:q4_k `
   --repetitions 3 `
-  --results .data\benchmarks\qwen-q4.json `
-  --build-cache .builds\release-check\CMakeCache.txt
+  --results path\to\qwen-q4.json `
+  --build-cache path\to\CMakeCache.txt
 ```
 
 Use the same machine, build, and checkpoint inputs when comparing reports.
@@ -234,27 +217,12 @@ These conversion timings do not measure inference speed or audio quality.
 
 ## End-to-end and duration validation
 
-`.data/` is local and ignored by Git. Keep the fixture WAV unchanged when
-comparing end-to-end inference runs; each E2E report stores its SHA-256.
-Generate the deterministic synthetic fixture with
-the following PowerShell commands. Python bytecode is cached under the
-project-root `.pycache/` directory:
-
-```powershell
-$env:PYTHONPYCACHEPREFIX = Join-Path $PWD ".pycache"
-python tests\create_benchmark_reference.py
-```
-
-The fixture exercises the pipeline only; it is not a music-quality reference.
-
-The model-backed test also records wall time, measured WAV duration, PCM
-silence/clipping metrics, real-time factor, model filenames, request
-parameters, and output checksum in `release-e2e.json`. Run
-`build.ps1 -Profile E2E` to configure, build, and run it. The default reference
-is the synthetic fixture; set `-ReferenceAudio`, `-LmModel`, and `-DitModel`
-to use other inputs or compare supported quantizations. The optional profiling
-build prints engine load, generation, and audio-understanding wall times to
-stderr.
+The model-backed E2E profile validates generation duration and output audio
+with a deterministic synthetic reference fixture by default. Run
+`build.ps1 -Profile E2E` to configure, build, and run it. Set
+`-ReferenceAudio`, `-LmModel`, and `-DitModel` to select other inputs. The
+fixture validates pipeline behavior, not music quality. The optional profiling
+build prints engine load, generation, and audio-understanding times to stderr.
 
 ## Diagnostics
 
