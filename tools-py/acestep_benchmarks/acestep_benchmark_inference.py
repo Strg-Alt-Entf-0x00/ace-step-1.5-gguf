@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Run the official ACE-Step Python profile and preserve its generated audio.
 
-Usage: benchmark_inference.bat OUTPUT_DIR [profile_inference.py arguments...]
+Usage: acestep_benchmark_inference.bat OUTPUT_DIR [profile_inference.py arguments...]
 
 Use a fresh OUTPUT_DIR for every run. Pass options such as --mode profile,
---device cuda|cpu, --example sinfonai-golden-v1.json, --duration, --seed,
+--device cuda|cpu, --example acestep-golden-v1.json, --duration, --seed,
 and --no-warmup directly to the pinned official profiler. Generated audio is
 preserved, and each run records revision, configuration, environment, and
 artifact hashes beside the audio.
@@ -24,7 +24,7 @@ from pathlib import Path
 def main() -> None:
     if len(sys.argv) < 3:
         raise SystemExit(
-            "usage: benchmark_inference.bat OUTPUT_DIR PROFILE_ARGS..."
+            "usage: acestep_benchmark_inference.bat OUTPUT_DIR PROFILE_ARGS..."
         )
 
     output = Path(sys.argv[1]).resolve()
