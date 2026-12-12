@@ -34,30 +34,27 @@ Model weights, reference audio, and other upstream assets are not included.
 The default configuration builds the portable CPU backend:
 
 ```powershell
-cmake -S . -B build -DACESTEP_BUILD_TESTS=ON -DACESTEP_BUILD_EXAMPLES=ON
-cmake --build build --config Release --parallel 4
-ctest --test-dir build -C Release --output-on-failure
+powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1
 ```
 
-Enable an accelerator explicitly when its SDK and drivers are installed:
+Every invocation records configure, build, and test output in a timestamped
+UTF-8 log under `.logs/`. Select another profile when needed:
 
 ```powershell
-cmake -S . -B build-cuda `
-  -DACESTEP_USE_CUDA=ON `
-  -DACESTEP_USE_VULKAN=OFF `
-  -DACESTEP_BUILD_TESTS=ON
-cmake --build build-cuda --config Release --parallel 4
-ctest --test-dir build-cuda -C Release --output-on-failure
+powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1 -Profile CUDA
+powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1 -Profile DEBUG
 ```
 
-The optional model-backed end-to-end test also requires a reference WAV:
+The CUDA profile requires its SDK and drivers. The optional model-backed E2E
+profile uses `.data/benchmarks/synthetic-reference.wav` by default; override
+the WAV or model filenames with the corresponding parameters:
 
 ```powershell
-cmake -S . -B build-e2e `
-  -DACESTEP_BUILD_TESTS=ON `
-  -DACESTEP_BUILD_EXAMPLES=ON `
-  -DACESTEP_BUILD_E2E_TESTS=ON `
-  -DACESTEP_E2E_REFERENCE_AUDIO="path\to\reference.wav"
+powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1 `
+  -Profile E2E `
+  -ReferenceAudio "path\to\reference.wav" `
+  -LmModel "acestep-5Hz-lm-0.6B-Q8_0.gguf" `
+  -DitModel "acestep-v15-turbo-Q8_0.gguf"
 ```
 
 ## Install and consume
@@ -65,7 +62,7 @@ cmake -S . -B build-e2e `
 Install the library and its CMake package:
 
 ```powershell
-cmake --install build --config Release --prefix dist/install
+cmake --install .builds/release-check --config Release --prefix .dist/install
 ```
 
 An installed consumer can use:
