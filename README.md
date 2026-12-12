@@ -188,8 +188,7 @@ with the native ggml quantizer. Build it with the project before using these
 formats:
 
 ```powershell
-cmake -S . -B build -DACESTEP_BUILD_MODEL_TOOLS=ON
-cmake --build build --config Release --target acestep-gguf-quantize
+powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1 -Profile CPU
 ```
 
 The target is enabled by default. If using a non-default build directory, pass
@@ -241,31 +240,32 @@ These conversion timings do not measure inference speed or audio quality.
 `.data/` is local and ignored by Git. Keep the fixture WAV unchanged when
 comparing end-to-end inference runs; each E2E report stores its SHA-256.
 Generate the deterministic synthetic fixture with
-`python tests\create_benchmark_reference.py`. It exercises the pipeline only;
-it is not a music-quality reference.
+the following PowerShell commands. Python bytecode is cached under the
+project-root `.pycache/` directory:
+
+```powershell
+$env:PYTHONPYCACHEPREFIX = Join-Path $PWD ".pycache"
+python tests\create_benchmark_reference.py
+```
+
+The fixture exercises the pipeline only; it is not a music-quality reference.
 
 The model-backed test also records wall time, measured WAV duration, PCM
 silence/clipping metrics, real-time factor, model filenames, request
-parameters, and output checksum in `release-e2e.json`. Configure with
-`ACESTEP_BUILD_E2E_TESTS=ON` and pass a valid PCM WAV as
-`ACESTEP_E2E_REFERENCE_AUDIO`; select the LM file with
-`ACESTEP_E2E_LM_MODEL` if it differs from the 0.6B default. Then build and run
-`ctest -R acestep_release_e2e`. Select the model filenames with
-`ACESTEP_E2E_LM_MODEL` and `ACESTEP_E2E_DIT_MODEL`; this allows the same E2E
-request to compare supported quantizations. The optional profiling build prints
-engine load, generation, and audio-understanding wall times to stderr.
+parameters, and output checksum in `release-e2e.json`. Run
+`build.ps1 -Profile E2E` to configure, build, and run it. The default reference
+is the synthetic fixture; set `-ReferenceAudio`, `-LmModel`, and `-DitModel`
+to use other inputs or compare supported quantizations. The optional profiling
+build prints engine load, generation, and audio-understanding wall times to
+stderr.
 
 ## Diagnostics
 
-Diagnostics are opt-in. Logging, verbose tracing, tensor dumps, and profiling
-can be enabled with CMake options:
+Diagnostics are opt-in. The `DEBUG` profile enables runtime logging, verbose
+tracing, tensor dumps, and profiling:
 
 ```powershell
-cmake -S . -B build-debug `
-  -DACESTEP_ENABLE_LOGGING=ON `
-  -DACESTEP_ENABLE_VERBOSE_LOGGING=ON `
-  -DACESTEP_ENABLE_DEBUG_DUMPS=ON `
-  -DACESTEP_ENABLE_PROFILING=ON
+powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1 -Profile DEBUG
 ```
 
 `ACESTEP_VAE_IMPLICIT_GEMM=ON` enables an experimental VAE direct-convolution
