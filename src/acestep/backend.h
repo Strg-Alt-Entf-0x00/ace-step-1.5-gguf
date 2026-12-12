@@ -7,8 +7,8 @@
 
 #include "ggml-backend.h"
 
-#ifdef SINFONAI_GGML_BACKEND_LOAD_HOOK
-extern "C" void sinfonai_ggml_backend_load_all_once(void);
+#ifdef ACESTEP_GGML_BACKEND_LOAD_HOOK
+extern "C" void acestep_ggml_backend_load_all_once(void);
 #endif
 
 #include <cstdio>
@@ -128,8 +128,8 @@ static BackendPair backend_init(const char * label) {
         return g_backend_cache;
     }
 
-#ifdef SINFONAI_GGML_BACKEND_LOAD_HOOK
-    sinfonai_ggml_backend_load_all_once();
+#ifdef ACESTEP_GGML_BACKEND_LOAD_HOOK
+    acestep_ggml_backend_load_all_once();
 #else
     ggml_backend_load_all();
 #endif
