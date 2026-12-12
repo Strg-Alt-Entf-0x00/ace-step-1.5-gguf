@@ -7,7 +7,7 @@
 
 int main() {
     const std::filesystem::path model_dir =
-        std::filesystem::path(__FILE__).parent_path().parent_path() / "models" / "gguf";
+        std::filesystem::path(__FILE__).parent_path().parent_path() / ".models" / "gguf";
     const std::string required[] = {
         "Qwen3-Embedding-0.6B-Q8_0.gguf",
         "vae-BF16.gguf",

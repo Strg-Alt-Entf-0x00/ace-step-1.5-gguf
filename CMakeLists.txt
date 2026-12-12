@@ -151,7 +151,7 @@ if(ACESTEP_BUILD_E2E_TESTS)
         COMMAND powershell -NoProfile -ExecutionPolicy Bypass -File
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_release_e2e.ps1"
             -Example "$<TARGET_FILE:acestep_generate_example>"
-            -ModelDirectory "${CMAKE_CURRENT_SOURCE_DIR}/models"
+            -ModelDirectory "${CMAKE_CURRENT_SOURCE_DIR}/.models"
             -ReferenceAudio "${ACESTEP_E2E_REFERENCE_AUDIO}"
             -OutputDirectory "${CMAKE_BINARY_DIR}/e2e-output"
             -LmModelName "${ACESTEP_E2E_LM_MODEL}"

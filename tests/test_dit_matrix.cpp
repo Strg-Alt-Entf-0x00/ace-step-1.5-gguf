@@ -7,7 +7,7 @@
 #include <string>
 
 int main() {
-    const auto model_dir = std::filesystem::path(__FILE__).parent_path().parent_path() / "models" / "gguf";
+    const auto model_dir = std::filesystem::path(__FILE__).parent_path().parent_path() / ".models" / "gguf";
     if (!std::filesystem::is_directory(model_dir)) {
         std::fprintf(stderr, "[SKIP] DiT matrix: model directory is absent: %s\n", model_dir.string().c_str());
         return 0;

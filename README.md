@@ -93,10 +93,10 @@ This example follows the latest `main` commit. For reproducible downstream build
 
 ## Model files
 
-Local model assets live under `models/` and are excluded from source control:
+Local model assets live under `.models/` and are excluded from source control:
 
 ```text
-models/
+.models/
   py/                         # Original Python checkpoints
   gguf/
     dit/
@@ -109,10 +109,10 @@ The public API takes explicit paths, so the host may use any directory layout:
 
 ```cpp
 acestep::ModelPaths paths{
-    "models/gguf/lm/acestep-5Hz-lm-0.6B-Q8_0.gguf",
-    "models/gguf/text-encoder/Qwen3-Embedding-0.6B-Q8_0.gguf",
-    "models/gguf/dit/acestep-v15-turbo-Q8_0.gguf",
-    "models/gguf/vae/vae-BF16.gguf",
+    ".models/gguf/lm/acestep-5Hz-lm-0.6B-Q8_0.gguf",
+    ".models/gguf/text-encoder/Qwen3-Embedding-0.6B-Q8_0.gguf",
+    ".models/gguf/dit/acestep-v15-turbo-Q8_0.gguf",
+    ".models/gguf/vae/vae-BF16.gguf",
 };
 acestep::Engine engine(paths);
 auto result = engine.generate(request);
