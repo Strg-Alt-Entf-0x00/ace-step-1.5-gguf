@@ -124,8 +124,8 @@ weights between requests; it can be combined with
 the inference graph or its activation workspace. `keep_loaded` has precedence
 and retains every model, so callers should use it only when their device has
 measured headroom. The text-encoder cache trades roughly 1.1 GiB for about
-0.46 seconds saved on warm 30-second SinfonAI generations in one RTX 3060
-12 GiB test setup; it remains opt-in in SinfonAI on that GPU tier, with a
+0.46 seconds saved on warm 30-second generations in one RTX 3060
+12 GiB test setup; it remains opt-in on that GPU tier, with a
 minimum 11.5 GiB reported-VRAM guard. Exact run
 conditions and raw captures are recorded in
 [`.data/benchmarks/report.md`](.data/benchmarks/report.md).
