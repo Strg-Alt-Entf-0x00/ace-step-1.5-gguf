@@ -10,12 +10,12 @@ from pathlib import Path
 try:
     from huggingface_hub import HfApi, snapshot_download
 except ImportError:
-    print("[ERROR] huggingface_hub is required. Run download_py_models.bat.", file=sys.stderr)
+    print("[ERROR] huggingface_hub is required. Run acestep_download_models_py.bat.", file=sys.stderr)
     raise SystemExit(2)
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
-DEFAULT_OUTPUT = PROJECT_ROOT / "models" / "py"
+DEFAULT_OUTPUT = PROJECT_ROOT / ".models" / "py"
 
 # These repositories are published by the official ACE-Step Hugging Face account.
 # The core snapshot contains the default turbo/LM/encoder/VAE stack.
@@ -61,7 +61,7 @@ def main() -> int:
         default="all",
         help="Official repository to download (default: all)",
     )
-    parser.add_argument("--output", type=Path, default=DEFAULT_OUTPUT, help="Output root (default: ./models/py)")
+    parser.add_argument("--output", type=Path, default=DEFAULT_OUTPUT, help="Output root (default: ./.models/py)")
     parser.add_argument("--force", action="store_true", help="Redownload files instead of reusing local snapshots")
     parser.add_argument("--list", action="store_true", help="List official repositories and files without downloading")
     args = parser.parse_args()

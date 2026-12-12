@@ -142,15 +142,15 @@ integration belong to the host application.
 The Python model downloader fetches source assets from the ACE-Step Hugging Face
 repositories. It does not redistribute weights. Install the optional tool
 dependencies separately: the downloader uses
-`tools-py/models_downloader/requirements.txt`, and the converter uses
 `tools-py/models_converter/requirements.txt`. Their Windows batch wrappers
+`tools-py/acestep_models_downloader/requirements.txt`, and the converter uses
 create separate virtual environments in their respective folders and install
 only that tool's dependencies.
 
 Download the configured model catalog:
 
 ```powershell
-tools-py\download_py_models.bat --model all
+tools-py\acestep_download_models_py.bat --model all
 ```
 
 The catalog includes runtime checkpoints and auxiliary assets. The converter
@@ -176,13 +176,13 @@ For ready-to-use bundles with per-component formats, download the matching
 official checkpoints first, then convert a preset:
 
 ```powershell
-tools-py\download_py_models.bat --model core
 tools-py\convert_all_models.bat --preset recommended
+tools-py\acestep_download_models_py.bat --model core
 ```
 
 The `studio` preset additionally needs `lm-4B` and `dit-base`;
 `xl-studio` needs `lm-4B` and `dit-xl-base`; `lite` needs `lm-0.6B`.
-Download those sources with `download_py_models.bat --model <name>`. The
+Download those sources with `acestep_download_models_py.bat --model <name>`. The
 `lite` preset uses pure `Q4_K` for Turbo. Q4_K, Q5_K, and Q6_K are generated
 with the native ggml quantizer. Build it with the project before using these
 formats:
