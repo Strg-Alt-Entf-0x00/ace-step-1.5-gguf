@@ -5,6 +5,7 @@ param(
     [Parameter(Mandatory = $true)] [string] $OutputDirectory,
     [string] $LmModelName = 'acestep-5Hz-lm-0.6B-Q8_0.gguf',
     [string] $DitModelName = 'acestep-v15-turbo-Q8_0.gguf',
+    [string] $TextEncoderModelName = 'Qwen3-Embedding-0.6B-Q8_0.gguf',
     [ValidateRange(1, 600)] [int] $DurationSeconds = 30,
     [ValidateRange(1, 1000)] [int] $InferenceSteps = 8,
     [string] $Caption = 'release validation electronic track',
@@ -135,13 +136,21 @@ function Get-Pcm16WavMetrics([string] $path) {
 
 $lm = Find-Model $LmModelName
 $dit = Find-Model $DitModelName
-$text = Find-Model 'Qwen3-Embedding-0.6B-Q8_0.gguf'
+$text = Find-Model $TextEncoderModelName
 $vae = Find-Model 'vae-BF16.gguf'
 
-foreach ($path in @($Example, $ReferenceAudio)) {
+$requiredInputs = @($Example)
+if ($ReferenceAudio -ne '-') {
+    $requiredInputs += $ReferenceAudio
+}
+foreach ($path in $requiredInputs) {
     if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
         throw "Required E2E input is missing: $path"
     }
+}
+$Example = (Resolve-Path -LiteralPath $Example).Path
+if ($ReferenceAudio -ne '-') {
+    $ReferenceAudio = (Resolve-Path -LiteralPath $ReferenceAudio).Path
 }
 
 $stopwatch = [System.Diagnostics.Stopwatch]::StartNew()
@@ -246,7 +255,16 @@ try {
         if ($null -ne $wavMetrics) { $generatedDurationSeconds = $wavMetrics.duration_seconds }
     }
 
-    $referenceHash = (Get-FileHash -LiteralPath $ReferenceAudio -Algorithm SHA256).Hash
+    $referenceMetadata = if ($ReferenceAudio -eq '-') {
+        [ordered]@{ used = $false }
+    } else {
+        [ordered]@{
+            used = $true
+            file = [System.IO.Path]::GetFileName($ReferenceAudio)
+            bytes = (Get-Item -LiteralPath $ReferenceAudio).Length
+            sha256 = (Get-FileHash -LiteralPath $ReferenceAudio -Algorithm SHA256).Hash
+        }
+    }
     $profileMetrics = [ordered]@{}
     foreach ($line in ($stderr -split "`r?`n")) {
         if ($line -match '\[Profile\]\s+(engine\.\w+)\s+elapsed_ms=([0-9.]+)') {
@@ -304,11 +322,7 @@ try {
             text_encoder = [System.IO.Path]::GetFileName($text)
             vae = [System.IO.Path]::GetFileName($vae)
         }
-        reference = [ordered]@{
-            file = [System.IO.Path]::GetFileName($ReferenceAudio)
-            bytes = (Get-Item -LiteralPath $ReferenceAudio).Length
-            sha256 = $referenceHash
-        }
+        reference = $referenceMetadata
         output = [ordered]@{
             file = [System.IO.Path]::GetFileName($output)
             bytes = $outputBytes

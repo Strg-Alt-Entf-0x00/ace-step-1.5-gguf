@@ -135,13 +135,14 @@ bool write_wav(const std::string& path, const acestep::GeneratedAudio& audio) {
 int main(int argc, char** argv) {
     if (argc < 7) {
         std::cerr << "usage: acestep_generate_example <lm.gguf> <dit.gguf> "
-                     "<text-encoder.gguf> <vae.gguf> <reference.wav> <output.wav> "
+                     "<text-encoder.gguf> <vae.gguf> <reference.wav|-> <output.wav> "
                      "[caption] [lyrics] [sampler_mode] [language] [bpm] [key] [meter] [duration] [instrumental] [seed] [steps] [guidance] [shift] [thinking]\n";
         return 2;
     }
 
     WavData reference;
-    if (!read_wav(argv[5], &reference)) {
+    const bool has_reference_audio = std::string(argv[5]) != "-";
+    if (has_reference_audio && !read_wav(argv[5], &reference)) {
         std::cerr << "failed to read 16-bit PCM WAV reference: " << argv[5] << '\n';
         return 1;
     }
@@ -173,8 +174,10 @@ int main(int argc, char** argv) {
     request.thinking = argc > 20 && std::string(argv[20]) == "thinking";
     request.lm_batch_size = 1;
     request.batch_size = 1;
-    request.reference_audio.interleaved_stereo = std::move(reference.stereo);
-    request.reference_audio.sample_rate = reference.sample_rate;
+    if (has_reference_audio) {
+        request.reference_audio.interleaved_stereo = std::move(reference.stereo);
+        request.reference_audio.sample_rate = reference.sample_rate;
+    }
 
     const auto result = engine.generate(request);
     if (!result) {
