@@ -215,6 +215,82 @@ tools-py\acestep_benchmark_models.bat `
 Use the same machine, build, and checkpoint inputs when comparing reports.
 These conversion timings do not measure inference speed or audio quality.
 
+## Inference benchmark
+
+On 2026-12-12 UTC, a fresh-process text-to-music run was compared with the
+official [ACE-Step 1.5 Python implementation](https://github.com/ACE-Music/ACE-Step-1.5/tree/ca1e85fe9430179831e6bc6be790c332190a3866).
+This is a single-machine cold-start result, not a general performance or audio
+quality claim.
+
+| Backend | Median wall time | Range (3 runs) | Generated audio |
+| --- | ---: | ---: | ---: |
+| Official Python | 63.013 s | 59.578–70.251 s | 30.0 s |
+| This C++ implementation | 31.536 s | 30.807–38.700 s | 29.6 s |
+
+The Python-to-C++ median wall-time ratio was 2.00× (63.013 / 31.536) in these
+runs. Wall time starts with a new process and ends when its audio file is
+complete; it includes model loading, initialization, inference, and output
+encoding. Python saved FLAC while C++ saved PCM WAV, so serialization costs and
+file sizes are not directly comparable.
+
+### Test conditions
+
+- **Run window:** 2026-12-12 23:38:59–23:47:17 UTC; three runs per backend,
+  alternated on the same host.
+- **Hardware:** AMD Ryzen 7 9800X3D (8 cores / 8 logical processors), 31.1 GiB
+  system RAM, and NVIDIA GeForce RTX 3060 (12 GiB); Windows 11 Pro
+  (10.0.26200); NVIDIA driver 591.86. The Python process peaked at 21.9 GiB
+  private memory and 10,378 MiB of GPU memory. Background CPU utilization was
+  not recorded, so these runs cannot be described as having measured low
+  system load.
+- **Python:** reference commit
+  [`ca1e85f`](https://github.com/ACE-Music/ACE-Step-1.5/commit/ca1e85fe9430179831e6bc6be790c332190a3866),
+  Python 3.12.10, PyTorch 2.7.1+cu128 (CUDA 12.8).
+- **C++:** project base revision
+  [`b3c874c`](https://github.com/Strg-Alt-Entf-0x00/ace-step-1.5-gguf/commit/b3c874ce19b30a979f51d42b8a5b3863bc6ff558),
+  CUDA Release build with CUDA Toolkit 13.3. The example was built with
+  reference audio disabled for this text-to-music request.
+- **Models:** official 1.7B language model, Turbo DiT, Qwen3-Embedding 0.6B,
+  and VAE; BF16 checkpoints for Python and corresponding BF16 GGUF files for
+  C++. Both backends used eight CPU threads.
+- **Request:** fixed text-to-music input (SHA-256
+  `e1c417583477b5ae9d351b0285c2956d5ba98fe91a861263bc33fd50446f37e0`);
+  30-second vocal generation, seed 123456, 8 Euler steps, guidance 1.0,
+  shift 3.0, 120 BPM, C major, 4/4, English, with no reference audio.
+- **Method:** fresh process and no explicit warm-up for every run. Results are
+  medians and ranges, not best-case runs.
+
+To capture another Python reference run, prepare the pinned reference
+environment and provide the official model configuration directory:
+
+```powershell
+tools-py\acestep_prepare_inference_benchmark.bat
+tools-py\acestep_benchmark_inference.bat python-reference `
+  --mode profile --device cuda --lm-backend pt `
+  --config-path <official-model-config> --lm-model acestep-5Hz-lm-1.7B `
+  --example example_01.json --duration 30 --seed 123456 --no-warmup
+```
+
+The run manifest records host CPU, memory, GPU, and sampled system CPU
+utilization when supported.
+
+<details>
+<summary>Model artifact SHA-256 checksums</summary>
+
+| Model | Python checkpoint file | SHA-256 | BF16 GGUF file | SHA-256 |
+| --- | --- | --- | --- | --- |
+| 1.7B language model | `model.safetensors` | `F161689DA73E5ECEFA28FF780D51C2D92A00F056D021D7933C779ED5C6CD7DB8` | `acestep-5Hz-lm-1.7B-BF16.gguf` | `6E1B625CA8DC0BFE912FA7E16A563EC6E8C44E4199B612E3157E1E320A7D3077` |
+| Turbo DiT | `model.safetensors` | `3F6E0797FAD420A39BD33979EB6E840E30989E34A3794E843D23B60EC6E422D7` | `acestep-v15-turbo-BF16.gguf` | `C7B463B728CDCE2F3D4E5205FC5747D0344EBFEA37F19542F5236CD8A76CF462` |
+| Qwen3-Embedding 0.6B | `model.safetensors` | `0437E45C94563B09E13CB7A64478FC406947A93CB34A7E05870FC8DCD48E23FD` | `Qwen3-Embedding-0.6B-BF16.gguf` | `6F57900773FBD447B2943BC8126E2DC68ED009151BA89A47C14D1BE05D4C73DF` |
+| VAE | `diffusion_pytorch_model.safetensors` | `DA17EDB604C40DEAF09E9B24974E590D1CA83A374070E5D0884CFA4BED9A99B0` | `vae-BF16.gguf` | `0599862AC5D15CD308E1D2E368373AEA6C02E25EBD1737AD4A4562A0901B0EF8` |
+
+</details>
+
+This measures cold-start time on one GPU only. The backends do not produce
+identical waveforms, and matching a seed or request does not establish
+equivalent audio quality. The result does not represent warm, long-running
+services or other hardware.
+
 ## End-to-end and duration validation
 
 The model-backed E2E profile validates generation duration and output audio
