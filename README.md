@@ -16,8 +16,9 @@ provide decoded audio buffers and explicit model paths through the public API.
 - LoRA, LoKr, and supported DoRA adapter inference
 - CPU inference, with optional CUDA and Vulkan backends
 
-The stable public header is `include/acestep/engine.hpp`. Version `1.x` preserves
-the public API; incompatible API changes require a new major version.
+The public headers are `include/acestep/engine.hpp` and
+`include/acestep/model_converter.hpp`. Version `1.x` preserves the public API;
+incompatible API changes require a new major version.
 
 ## Requirements
 
@@ -71,6 +72,9 @@ An installed consumer can use:
 find_package(acestep 1.0 CONFIG REQUIRED)
 target_link_libraries(my_app PRIVATE acestep::core)
 ```
+
+Link `acestep::converter` as well when the host app should convert original
+Safetensors checkpoints itself.
 
 For source integration with CMake `FetchContent`:
 
@@ -189,6 +193,59 @@ and these uniform tensor quantizations: `bf16`, `q8_0`, `q4_k`, `q5_k`, and
 mixed `Q4_K_M` and `Q5_K_M` schemes. Unsupported Safetensors dtypes fail
 explicitly rather than producing a partial model. Q8_0 is quantized by the
 Python converter; K-quant formats use the bundled native ggml tool.
+
+### Native C++ converter API
+
+The reusable converter is a C++ library target, independent of the Python
+converter environment. Link it from a host application with:
+
+```powershell
+target_link_libraries(my_app PRIVATE acestep::converter)
+```
+
+The host can reuse an existing GGUF or convert the official Python checkpoint
+on first use:
+
+```cpp
+#include <filesystem>
+#include <stdexcept>
+#include <acestep/model_converter.hpp>
+
+const auto output = acestep::converter_output_path(
+    "acestep-v15-turbo", gguf_root, acestep::ConverterQuantization::q8_0);
+if (!output) {
+    throw std::runtime_error(output.error());
+}
+if (!std::filesystem::exists(*output)) {
+    acestep::ConverterOptions options;
+    options.model_name = "acestep-v15-turbo";
+    options.input_root = python_model_root;
+    options.output_root = gguf_root;
+    options.quantization = acestep::ConverterQuantization::q8_0;
+    const auto converted = acestep::convert_model(options);
+    if (!converted) {
+        throw std::runtime_error(converted.error());
+    }
+}
+```
+
+`convert_model` also returns the output path and whether it converted or reused
+an existing file; it accepts log and progress callbacks for application UI.
+Its model catalog and presets match the Python converter, and it handles
+tokenizer/config metadata, BF16/F16/F32 Safetensors, and BF16, Q8_0, Q4_K,
+Q5_K, and Q6_K output types. Quantization runs directly through ggml.
+
+The optional `acestep-gguf-convert` CLI is a thin wrapper over the same library
+API, useful for manual conversions and diagnostics. Build and run it with:
+
+```powershell
+cmake --build .builds\release-check --config Release --target acestep-gguf-convert
+tools-py\acestep_convert_all_models_cpp.bat --preset recommended
+```
+
+Use `--help` for command options and `--list` to print paths without
+converting. When zlib is available at configure time, the converter also
+imports the optional DiT `silence_latent.pt` tensor.
 
 All presets are generated from the official Python checkpoints; no prebuilt
 community GGUF repository is required. Model files remain subject to the
@@ -329,3 +386,5 @@ GGML, yyjson, model weights, reference audio, CUDA/Vulkan runtimes, and other
 upstream assets retain their respective licenses and terms. This repository
 does not include or redistribute model weights by default. Users are
 responsible for obtaining the rights required for their use and distribution.
+See [Third-Party Notices](THIRD_PARTY_NOTICES.md) for dependency and model
+license references.

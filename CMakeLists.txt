@@ -113,6 +113,36 @@ target_compile_definitions(acestep-core PRIVATE
     ACESTEP_VAE_IMPLICIT_GEMM=$<BOOL:${ACESTEP_VAE_IMPLICIT_GEMM}>
 )
 
+add_library(acestep-converter STATIC src/converter/converter.cpp)
+add_library(acestep::converter ALIAS acestep-converter)
+set_target_properties(acestep-converter PROPERTIES EXPORT_NAME converter)
+target_include_directories(acestep-converter
+    PUBLIC
+        $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+        $<INSTALL_INTERFACE:include>
+    PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+)
+target_link_libraries(acestep-converter PUBLIC
+    $<BUILD_INTERFACE:ggml>
+    $<BUILD_INTERFACE:yyjson>
+)
+target_compile_features(acestep-converter PUBLIC cxx_std_23)
+set(ACESTEP_WITH_ZLIB OFF)
+find_package(ZLIB QUIET)
+if(ZLIB_FOUND)
+    set(ACESTEP_WITH_ZLIB ON)
+    target_link_libraries(acestep-converter PRIVATE ZLIB::ZLIB)
+    target_compile_definitions(acestep-converter PRIVATE ACESTEP_HAS_ZLIB=1)
+endif()
+
+if(MSVC)
+    target_compile_options(acestep-converter PRIVATE /W4 /permissive- /utf-8 /Zc:__cplusplus)
+    target_compile_definitions(acestep-converter PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX _CRT_SECURE_NO_WARNINGS)
+else()
+    target_compile_options(acestep-converter PRIVATE -Wall -Wextra -Wpedantic)
+endif()
+
 if(ACESTEP_BUILD_MODEL_TOOLS)
     add_executable(acestep-gguf-quantize tools/quantize_gguf.cpp)
     target_link_libraries(acestep-gguf-quantize PRIVATE ggml)
@@ -120,11 +150,32 @@ if(ACESTEP_BUILD_MODEL_TOOLS)
     set_target_properties(acestep-gguf-quantize PROPERTIES
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
     )
+    add_executable(acestep-gguf-convert tools/convert_models.cpp)
+    target_link_libraries(acestep-gguf-convert PRIVATE acestep::converter)
+    target_compile_features(acestep-gguf-convert PRIVATE cxx_std_23)
+    target_compile_definitions(acestep-gguf-convert PRIVATE
+        ACESTEP_PROJECT_ROOT="${PROJECT_SOURCE_DIR}"
+    )
+    set_target_properties(acestep-gguf-convert PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+    )
     if(MSVC)
         target_compile_options(acestep-gguf-quantize PRIVATE /W4 /permissive- /utf-8 /Zc:__cplusplus)
         target_compile_definitions(acestep-gguf-quantize PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX _CRT_SECURE_NO_WARNINGS)
+        target_compile_options(acestep-gguf-convert PRIVATE /W4 /permissive- /utf-8 /Zc:__cplusplus)
+        target_compile_definitions(acestep-gguf-convert PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX _CRT_SECURE_NO_WARNINGS)
     else()
         target_compile_options(acestep-gguf-quantize PRIVATE -Wall -Wextra -Wpedantic)
+        target_compile_options(acestep-gguf-convert PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+    if(WIN32)
+        add_custom_command(TARGET acestep-gguf-convert POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                $<TARGET_RUNTIME_DLLS:acestep-gguf-convert>
+                "$<TARGET_FILE_DIR:acestep-gguf-convert>"
+            COMMAND_EXPAND_LISTS
+            VERBATIM
+        )
     endif()
 endif()
 
@@ -168,7 +219,7 @@ if(ACESTEP_ENABLE_INSTALL)
     include(CMakePackageConfigHelpers)
     include(GNUInstallDirs)
 
-    install(TARGETS acestep-core
+    install(TARGETS acestep-core acestep-converter
         EXPORT acestepTargets
         ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
         LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
@@ -176,25 +227,28 @@ if(ACESTEP_ENABLE_INSTALL)
         PUBLIC_HEADER DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
     )
     if(ACESTEP_BUILD_MODEL_TOOLS)
-        install(TARGETS acestep-gguf-quantize
+        install(TARGETS
+            acestep-gguf-quantize
+            acestep-gguf-convert
             RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
         )
-        foreach(ACESTEP_GGML_RUNTIME_TARGET ggml ggml-base ggml-cpu ggml-cuda ggml-vulkan)
-            if(TARGET ${ACESTEP_GGML_RUNTIME_TARGET})
-                get_target_property(ACESTEP_GGML_RUNTIME_TYPE ${ACESTEP_GGML_RUNTIME_TARGET} TYPE)
-                if(ACESTEP_GGML_RUNTIME_TYPE STREQUAL "SHARED_LIBRARY" OR
-                   ACESTEP_GGML_RUNTIME_TYPE STREQUAL "MODULE_LIBRARY")
-                    install(FILES $<TARGET_FILE:${ACESTEP_GGML_RUNTIME_TARGET}>
-                        DESTINATION ${CMAKE_INSTALL_BINDIR}
-                    )
-                endif()
-            endif()
-        endforeach()
     endif()
+    foreach(ACESTEP_GGML_RUNTIME_TARGET yyjson ggml ggml-base ggml-cpu ggml-cuda ggml-vulkan)
+        if(TARGET ${ACESTEP_GGML_RUNTIME_TARGET})
+            get_target_property(ACESTEP_GGML_RUNTIME_TYPE ${ACESTEP_GGML_RUNTIME_TARGET} TYPE)
+            if(ACESTEP_GGML_RUNTIME_TYPE STREQUAL "SHARED_LIBRARY" OR
+               ACESTEP_GGML_RUNTIME_TYPE STREQUAL "MODULE_LIBRARY")
+                install(FILES $<TARGET_FILE:${ACESTEP_GGML_RUNTIME_TARGET}>
+                    DESTINATION ${CMAKE_INSTALL_BINDIR}
+                )
+            endif()
+        endif()
+    endforeach()
     install(DIRECTORY include/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
     install(FILES
         "${CMAKE_CURRENT_SOURCE_DIR}/README.md"
         "${CMAKE_CURRENT_SOURCE_DIR}/LICENSE"
+        "${CMAKE_CURRENT_SOURCE_DIR}/THIRD_PARTY_NOTICES.md"
         DESTINATION .
     )
     if(EXISTS "${ggml_SOURCE_DIR}/LICENSE")

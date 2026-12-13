@@ -11,6 +11,10 @@ add_executable(acestep_model_inventory test_model_inventory.cpp)
 target_link_libraries(acestep_model_inventory PRIVATE acestep::core)
 add_test(NAME acestep_model_inventory COMMAND acestep_model_inventory)
 
+add_executable(acestep_converter_api_test test_converter_api.cpp)
+target_link_libraries(acestep_converter_api_test PRIVATE acestep::converter)
+add_test(NAME acestep_converter_api_test COMMAND acestep_converter_api_test)
+
 add_executable(acestep_dit_matrix test_dit_matrix.cpp)
 target_link_libraries(acestep_dit_matrix PRIVATE acestep::core)
 target_include_directories(acestep_dit_matrix PRIVATE ${CMAKE_SOURCE_DIR}/src/acestep)
@@ -64,6 +68,7 @@ foreach(ACESTEP_TEST_TARGET
 	acestep_core_smoke
 	acestep_request_roundtrip
 	acestep_model_inventory
+	acestep_converter_api_test
 	acestep_dit_matrix
 	acestep_solver_test
 	acestep_philox_test
@@ -98,6 +103,9 @@ set_tests_properties(acestep_request_roundtrip PROPERTIES
 	ENVIRONMENT "PATH=${ACESTEP_TEST_RUNTIME_PATH_STRING};$ENV{PATH}"
 )
 set_tests_properties(acestep_model_inventory PROPERTIES
+	ENVIRONMENT "PATH=${ACESTEP_TEST_RUNTIME_PATH_STRING};$ENV{PATH}"
+)
+set_tests_properties(acestep_converter_api_test PROPERTIES
 	ENVIRONMENT "PATH=${ACESTEP_TEST_RUNTIME_PATH_STRING};$ENV{PATH}"
 )
 set_tests_properties(acestep_dit_matrix PROPERTIES
