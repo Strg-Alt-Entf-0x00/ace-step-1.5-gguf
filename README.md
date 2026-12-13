@@ -230,10 +230,18 @@ if (!std::filesystem::exists(*output)) {
 ```
 
 `convert_model` also returns the output path and whether it converted or reused
-an existing file; it accepts log and progress callbacks for application UI.
+an existing file; it validates an existing GGUF's model and precision before
+reusing it, and accepts log and progress callbacks for application UI.
 Its model catalog and presets match the Python converter, and it handles
 tokenizer/config metadata, BF16/F16/F32 Safetensors, and BF16, Q8_0, Q4_K,
 Q5_K, and Q6_K output types. Quantization runs directly through ggml.
+The native API and CLI additionally support explicit F16/F32 storage and the
+standard Q2_K/Q3_K, Q4_0/Q4_1, and Q5_0/Q5_1 profiles. Non-matrix tensors are
+kept in BF16 for K-quant profiles, and higher-rank tensors remain BF16 for
+block quantization. These additional profiles are native-only and are not yet
+exposed by the Python converter. Converter support means GGUF generation is
+implemented; validate inference compatibility and audio quality with each
+model/profile before shipping it.
 
 The optional `acestep-gguf-convert` CLI is a thin wrapper over the same library
 API, useful for manual conversions and diagnostics. Build and run it with:

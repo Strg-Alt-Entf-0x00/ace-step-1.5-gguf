@@ -16,6 +16,14 @@ enum class ConverterQuantization {
     q4_k,
     q5_k,
     q6_k,
+    f32,
+    f16,
+    q2_k,
+    q3_k,
+    q4_0,
+    q4_1,
+    q5_0,
+    q5_1,
 };
 
 enum class ConverterLogLevel {

@@ -34,8 +34,16 @@ fs::path path_from_utf8(std::string_view value) {
 }
 
 acestep::ConverterQuantization parse_quantization(std::string_view name) {
+    if (name == "f32") return acestep::ConverterQuantization::f32;
+    if (name == "f16") return acestep::ConverterQuantization::f16;
     if (name == "bf16") return acestep::ConverterQuantization::bf16;
+    if (name == "q2_k") return acestep::ConverterQuantization::q2_k;
+    if (name == "q3_k") return acestep::ConverterQuantization::q3_k;
+    if (name == "q4_0") return acestep::ConverterQuantization::q4_0;
+    if (name == "q4_1") return acestep::ConverterQuantization::q4_1;
     if (name == "q8_0") return acestep::ConverterQuantization::q8_0;
+    if (name == "q5_0") return acestep::ConverterQuantization::q5_0;
+    if (name == "q5_1") return acestep::ConverterQuantization::q5_1;
     if (name == "q4_k") return acestep::ConverterQuantization::q4_k;
     if (name == "q5_k") return acestep::ConverterQuantization::q5_k;
     if (name == "q6_k") return acestep::ConverterQuantization::q6_k;
@@ -45,7 +53,8 @@ acestep::ConverterQuantization parse_quantization(std::string_view name) {
 void print_help() {
     std::cout << "Convert ACE-Step Safetensors checkpoints to GGUF.\n\n"
         << "Usage: acestep-gguf-convert [--input DIR] [--output DIR] [--model NAME | --preset NAME]\n"
-        << "       [--quantization bf16|q8_0|q4_k|q5_k|q6_k] [--force] [--list]\n\n"
+        << "       [--quantization f32|f16|bf16|q2_k|q3_k|q4_0|q4_1|q5_0|q5_1|q8_0|q4_k|q5_k|q6_k]\n"
+        << "       [--force] [--list]\n\n"
         << "Options:\n"
         << "  --input DIR          Source checkpoint root (default: .models/py)\n"
         << "  --output DIR         GGUF output root (default: .models/gguf)\n"

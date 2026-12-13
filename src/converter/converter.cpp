@@ -106,8 +106,16 @@ void log_message(
 
 ggml_type ggml_quantization_type(ConverterQuantization quantization) {
     switch (quantization) {
+        case ConverterQuantization::f32: return GGML_TYPE_F32;
+        case ConverterQuantization::f16: return GGML_TYPE_F16;
         case ConverterQuantization::bf16: return GGML_TYPE_BF16;
+        case ConverterQuantization::q2_k: return GGML_TYPE_Q2_K;
+        case ConverterQuantization::q3_k: return GGML_TYPE_Q3_K;
+        case ConverterQuantization::q4_0: return GGML_TYPE_Q4_0;
+        case ConverterQuantization::q4_1: return GGML_TYPE_Q4_1;
         case ConverterQuantization::q8_0: return GGML_TYPE_Q8_0;
+        case ConverterQuantization::q5_0: return GGML_TYPE_Q5_0;
+        case ConverterQuantization::q5_1: return GGML_TYPE_Q5_1;
         case ConverterQuantization::q4_k: return GGML_TYPE_Q4_K;
         case ConverterQuantization::q5_k: return GGML_TYPE_Q5_K;
         case ConverterQuantization::q6_k: return GGML_TYPE_Q6_K;
@@ -797,7 +805,7 @@ void write_tensor_data(
         row_count * row_size * source_element_size(tensor.dtype) != source_bytes) {
         fail(tensor.file, "tensor dimensions do not match the payload");
     }
-    const bool quantized = tensor.output_type != GGML_TYPE_BF16;
+    const bool quantized = ggml_is_quantized(tensor.output_type);
     const auto source_row_bytes = row_size * source_element_size(tensor.dtype);
     const auto target_row_bytes = ggml_row_size(tensor.output_type, static_cast<std::int64_t>(row_size));
     const std::uint64_t max_chunk_elements = 4ull * 1024ull * 1024ull;
@@ -818,7 +826,10 @@ void write_tensor_data(
             fail(tensor.file, "truncated tensor data for '" + tensor.name + "'");
         }
         std::vector<unsigned char> converted;
-        if (!quantized && tensor.dtype == "BF16") {
+        if (!quantized &&
+            ((tensor.output_type == GGML_TYPE_BF16 && tensor.dtype == "BF16") ||
+             (tensor.output_type == GGML_TYPE_F16 && tensor.dtype == "F16") ||
+             (tensor.output_type == GGML_TYPE_F32 && tensor.dtype == "F32"))) {
             converted = std::move(source);
         } else {
             const auto values = decode_float_values(source, tensor.dtype);
@@ -831,6 +842,15 @@ void write_tensor_data(
                 if (count != output_bytes) {
                     fail(tensor.file, "ggml quantizer wrote an unexpected size for '" + tensor.name + "'");
                 }
+            } else if (tensor.output_type == GGML_TYPE_F32) {
+                converted.resize(values.size() * sizeof(float));
+                std::memcpy(converted.data(), values.data(), converted.size());
+            } else if (tensor.output_type == GGML_TYPE_F16) {
+                converted.resize(values.size() * sizeof(ggml_fp16_t));
+                ggml_fp32_to_fp16_row(
+                    values.data(),
+                    reinterpret_cast<ggml_fp16_t *>(converted.data()),
+                    static_cast<std::int64_t>(values.size()));
             } else {
                 fp32_to_bf16_truncate(values, converted);
             }
@@ -852,12 +872,18 @@ void set_tensor_type(
     ConverterQuantization quantization,
     const LogCallback &logger) {
     const auto target = ggml_quantization_type(quantization);
-    if (quantization == ConverterQuantization::bf16) {
+    if (target == GGML_TYPE_F32 || target == GGML_TYPE_F16 || target == GGML_TYPE_BF16) {
         tensor.output_type = target;
         return;
     }
 
     if (tensor.shape.empty()) {
+        tensor.output_type = GGML_TYPE_BF16;
+        return;
+    }
+    if (tensor.shape.size() > 2) {
+        log_message(logger, ConverterLogLevel::info,
+            tensor.name + ": kept BF16 (non-matrix tensors are not block-quantized)");
         tensor.output_type = GGML_TYPE_BF16;
         return;
     }
@@ -878,6 +904,107 @@ void set_tensor_type(
     tensor.output_type = target;
 }
 
+std::size_t validate_existing_output(
+    const fs::path &path,
+    const ModelSpec &model,
+    ConverterQuantization quantization) {
+    gguf_init_params params{};
+    params.no_alloc = true;
+    ggml_context *tensor_context = nullptr;
+    params.ctx = &tensor_context;
+    auto *raw_file = open_file(path, L"rb", "rb");
+    if (!raw_file) {
+        throw std::runtime_error("cannot open existing GGUF: " + path_utf8(path));
+    }
+    std::unique_ptr<FILE, decltype(&std::fclose)> file(raw_file, std::fclose);
+    auto *raw_gguf = gguf_init_from_file_ptr(file.get(), params);
+    std::unique_ptr<gguf_context, decltype(&gguf_free)> gguf(raw_gguf, gguf_free);
+    std::unique_ptr<ggml_context, decltype(&ggml_free)> tensors(tensor_context, ggml_free);
+    if (!gguf) {
+        throw std::runtime_error(
+            "existing output is not a readable GGUF: " + path_utf8(path) + " (use force to replace it)");
+    }
+
+    const auto architecture_key = gguf_find_key(gguf.get(), "general.architecture");
+    const auto name_key = gguf_find_key(gguf.get(), "general.name");
+    const auto profile_key = gguf_find_key(gguf.get(), "acestep.converter.quantization");
+    const auto expected_architecture = std::string("acestep-") + model.role;
+    const auto expected_profile = converter_quantization_name(quantization);
+    if (architecture_key < 0 || name_key < 0 ||
+        gguf_get_kv_type(gguf.get(), architecture_key) != GGUF_TYPE_STRING ||
+        gguf_get_kv_type(gguf.get(), name_key) != GGUF_TYPE_STRING ||
+        std::string(gguf_get_val_str(gguf.get(), architecture_key)) != expected_architecture ||
+        std::string(gguf_get_val_str(gguf.get(), name_key)) != model.name) {
+        throw std::runtime_error(
+            "existing GGUF is not the requested ACE-Step model: " + path_utf8(path) +
+            " (use force to replace it)");
+    }
+    if (profile_key >= 0 &&
+        (gguf_get_kv_type(gguf.get(), profile_key) != GGUF_TYPE_STRING ||
+         std::string(gguf_get_val_str(gguf.get(), profile_key)) != expected_profile)) {
+        throw std::runtime_error(
+            "existing GGUF uses a different converter profile: " + path_utf8(path) +
+            " (use force to replace it)");
+    }
+
+    const auto tensor_count = gguf_get_n_tensors(gguf.get());
+    if (tensor_count <= 0) {
+        throw std::runtime_error("existing GGUF contains no tensors: " + path_utf8(path));
+    }
+    std::error_code error;
+    const auto file_size_native = fs::file_size(path, error);
+    if (error) {
+        throw std::runtime_error(
+            "cannot determine existing GGUF size '" + path_utf8(path) + "': " + error.message());
+    }
+    const auto file_size = static_cast<std::uint64_t>(file_size_native);
+    const auto data_offset = static_cast<std::uint64_t>(gguf_get_data_offset(gguf.get()));
+    if (data_offset > file_size) {
+        throw std::runtime_error("existing GGUF tensor data is truncated: " + path_utf8(path));
+    }
+
+    const auto expected_type = ggml_quantization_type(quantization);
+    const bool precision_profile = expected_type == GGML_TYPE_F32 ||
+        expected_type == GGML_TYPE_F16 || expected_type == GGML_TYPE_BF16;
+    bool expected_quantized_tensor_found = false;
+    for (std::int64_t i = 0; i < tensor_count; ++i) {
+        const auto tensor_offset = static_cast<std::uint64_t>(gguf_get_tensor_offset(gguf.get(), i));
+        const auto tensor_size = static_cast<std::uint64_t>(gguf_get_tensor_size(gguf.get(), i));
+        if (tensor_offset > file_size - data_offset ||
+            tensor_size > file_size - data_offset - tensor_offset) {
+            throw std::runtime_error("existing GGUF tensor data is truncated: " + path_utf8(path));
+        }
+
+        const auto type = gguf_get_tensor_type(gguf.get(), i);
+        if (precision_profile) {
+            const auto *tensor_name = gguf_get_tensor_name(gguf.get(), i);
+            const bool bf16_special_tensor = tensor_name &&
+                std::string_view(tensor_name) == "null_condition_emb" &&
+                type == GGML_TYPE_BF16;
+            const bool silence_latent = tensor_name &&
+                std::string_view(tensor_name) == "silence_latent" &&
+                type == GGML_TYPE_F32;
+            if (type != expected_type && !bf16_special_tensor && !silence_latent) {
+                throw std::runtime_error(
+                    "existing GGUF tensor precision does not match the requested profile: " +
+                    path_utf8(path) + " (use force to replace it)");
+            }
+        } else if (type == expected_type) {
+            expected_quantized_tensor_found = true;
+        } else if (type != GGML_TYPE_BF16 && type != GGML_TYPE_F16 && type != GGML_TYPE_F32) {
+            throw std::runtime_error(
+                "existing GGUF contains an incompatible tensor type: " + path_utf8(path) +
+                " (use force to replace it)");
+        }
+    }
+    if (!precision_profile && !expected_quantized_tensor_found) {
+        throw std::runtime_error(
+            "existing GGUF does not contain tensors using the requested quantization: " +
+            path_utf8(path) + " (use force to replace it)");
+    }
+    return static_cast<std::size_t>(tensor_count);
+}
+
 ConverterResult convert_model_impl(
     const ModelSpec &model,
     const fs::path &input_root,
@@ -892,8 +1019,9 @@ ConverterResult convert_model_impl(
     const auto output_path = output_root / model.role /
         path_from_utf8(std::string(model.name) + "-" + std::string(quantization_text) + ".gguf");
     if (fs::exists(output_path) && !force) {
+        const auto tensor_count = validate_existing_output(output_path, model, quantization);
         log_message(logger, ConverterLogLevel::info, "output already exists: " + path_utf8(output_path));
-        return {output_path, false, 0};
+        return {output_path, false, tensor_count};
     }
 
     const auto model_dir = input_root / path_from_utf8(model.relative_path);
@@ -966,8 +1094,10 @@ ConverterResult convert_model_impl(
     std::optional<std::vector<float>> silence_latent;
     try {
         const auto architecture = std::string("acestep-") + model.role;
+        const auto profile_name = std::string(converter_quantization_name(quantization));
         gguf_set_val_str(gguf, "general.architecture", architecture.c_str());
         gguf_set_val_str(gguf, "general.name", model.name);
+        gguf_set_val_str(gguf, "acestep.converter.quantization", profile_name.c_str());
         add_metadata(gguf, config, model.role, config_json);
         if (std::string_view(model.role) == "lm" || std::string_view(model.role) == "text-encoder") {
             add_tokenizer(gguf, model_dir);
@@ -1087,8 +1217,16 @@ ConverterResult convert_model_impl(
 
 std::string_view converter_quantization_name(ConverterQuantization quantization) noexcept {
     switch (quantization) {
+        case ConverterQuantization::f32: return "f32";
+        case ConverterQuantization::f16: return "f16";
         case ConverterQuantization::bf16: return "bf16";
+        case ConverterQuantization::q2_k: return "q2_k";
+        case ConverterQuantization::q3_k: return "q3_k";
+        case ConverterQuantization::q4_0: return "q4_0";
+        case ConverterQuantization::q4_1: return "q4_1";
         case ConverterQuantization::q8_0: return "q8_0";
+        case ConverterQuantization::q5_0: return "q5_0";
+        case ConverterQuantization::q5_1: return "q5_1";
         case ConverterQuantization::q4_k: return "q4_k";
         case ConverterQuantization::q5_k: return "q5_k";
         case ConverterQuantization::q6_k: return "q6_k";
