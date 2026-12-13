@@ -22,7 +22,13 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+if (Test-Path -LiteralPath $OutputDirectory) {
+    if (Get-ChildItem -LiteralPath $OutputDirectory -Force | Select-Object -First 1) {
+        throw "Output directory must be new or empty: $OutputDirectory"
+    }
+}
 New-Item -ItemType Directory -Force -Path $OutputDirectory | Out-Null
+$OutputDirectory = (Resolve-Path -LiteralPath $OutputDirectory).Path
 $output = Join-Path $OutputDirectory 'release-e2e.wav'
 $reportPath = Join-Path $OutputDirectory 'release-e2e.json'
 function Find-Model([string] $name) {
