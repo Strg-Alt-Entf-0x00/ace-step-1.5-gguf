@@ -170,6 +170,18 @@ $peakWorkingSetBytes = [long] 0
 $wavMetrics = $null
 $durationTolerance = [Math]::Max(0.5, $DurationSeconds * 0.03)
 $gpuSamples = [System.Collections.Generic.List[object]]::new()
+$systemCpuSamples = [System.Collections.Generic.List[object]]::new()
+$hostCollectionErrors = [System.Collections.Generic.List[string]]::new()
+$hostInfo = [ordered]@{
+    os_name = $null
+    os_version = $null
+    os_build = $null
+    cpu = $null
+    physical_core_count = $null
+    logical_processor_count = $null
+    system_memory_total_bytes = $null
+    gpu_nvidia_smi = $null
+}
 $arguments = @(
     $lm, $dit, $text, $vae, $ReferenceAudio, $output,
     $Caption, $Lyrics, 'euler', $Language, $Bpm, $Key, $Meter, $DurationSeconds,
@@ -192,6 +204,29 @@ $startInfo.RedirectStandardOutput = $true
 $startInfo.RedirectStandardError = $true
 $nvidiaSmi = Get-Command nvidia-smi -ErrorAction SilentlyContinue
 try {
+    $processorInfo = Get-CimInstance Win32_Processor -ErrorAction Stop | Select-Object -First 1
+    $operatingSystemInfo = Get-CimInstance Win32_OperatingSystem -ErrorAction Stop
+    $hostInfo.os_name = $operatingSystemInfo.Caption
+    $hostInfo.os_version = $operatingSystemInfo.Version
+    $hostInfo.os_build = $operatingSystemInfo.BuildNumber
+    $hostInfo.cpu = $processorInfo.Name
+    $hostInfo.physical_core_count = $processorInfo.NumberOfCores
+    $hostInfo.logical_processor_count = $processorInfo.NumberOfLogicalProcessors
+    $hostInfo.system_memory_total_bytes = [long] ([double]$operatingSystemInfo.TotalVisibleMemorySize * 1KB)
+} catch {
+    $hostCollectionErrors.Add($_.Exception.GetType().Name)
+}
+if ($null -ne $nvidiaSmi) {
+    $gpuInfo = & $nvidiaSmi.Source --query-gpu=name,driver_version,memory.total --format=csv,noheader,nounits 2>$null
+    if ($LASTEXITCODE -eq 0) {
+        $hostInfo.gpu_nvidia_smi = ($gpuInfo -join '; ')
+    } else {
+        $hostCollectionErrors.Add("NvidiaSmiExitCode:$LASTEXITCODE")
+    }
+} else {
+    $hostCollectionErrors.Add('NvidiaSmiUnavailable')
+}
+try {
     $process = [System.Diagnostics.Process]::new()
     $process.StartInfo = $startInfo
     [void] $process.Start()
@@ -203,6 +238,24 @@ try {
         if ($workingSetBytes -gt $peakWorkingSetBytes) {
             $peakWorkingSetBytes = $workingSetBytes
         }
+        $systemCpuUsage = $null
+        $systemCpuSampleError = $null
+        try {
+            $cpuCounter = Get-CimInstance -ClassName Win32_PerfFormattedData_PerfOS_Processor `
+                -Filter "Name='_Total'" -ErrorAction Stop | Select-Object -First 1
+            if ($null -eq $cpuCounter) {
+                $systemCpuSampleError = 'CounterUnavailable'
+            } else {
+                $systemCpuUsage = [int] $cpuCounter.PercentProcessorTime
+            }
+        } catch {
+            $systemCpuSampleError = $_.Exception.GetType().Name
+        }
+        $systemCpuSamples.Add([pscustomobject]@{
+            elapsed_seconds = [Math]::Round($stopwatch.Elapsed.TotalSeconds, 1)
+            utilization_percent = $systemCpuUsage
+            sample_error_type = $systemCpuSampleError
+        })
         if ($null -ne $nvidiaSmi) {
             $gpuStart = [System.Diagnostics.ProcessStartInfo]::new()
             $gpuStart.FileName = $nvidiaSmi.Source
@@ -283,12 +336,18 @@ try {
         $gpuPeakMemory = ($gpuSamples | Measure-Object -Property memory_used_mib -Maximum).Maximum
         $gpuPeakUtilization = ($gpuSamples | Measure-Object -Property utilization_percent -Maximum).Maximum
     }
+    $validSystemCpuSamples = @($systemCpuSamples | Where-Object { $null -ne $_.utilization_percent })
+    $systemCpuPeakUtilization = if ($validSystemCpuSamples.Count -gt 0) {
+        ($validSystemCpuSamples | Measure-Object -Property utilization_percent -Maximum).Maximum
+    } else { $null }
     $report = [ordered]@{
         schema_version = 2
         captured_at_utc = [DateTime]::UtcNow.ToString('o')
         status = $status
         exit_code = $exitCode
         error = $failure
+        host = $hostInfo
+        host_collection_errors = @($hostCollectionErrors)
         timing = [ordered]@{
             elapsed_seconds = [Math]::Round($stopwatch.Elapsed.TotalSeconds, 3)
             generated_audio_seconds = [Math]::Round($generatedDurationSeconds, 3)
@@ -299,6 +358,9 @@ try {
             process_peak_working_set_bytes_sampled = if ($peakWorkingSetBytes -gt 0) {
                 $peakWorkingSetBytes
             } else { $null }
+            system_cpu_peak_utilization_percent_sampled = $systemCpuPeakUtilization
+            system_cpu_sample_count = $systemCpuSamples.Count
+            system_cpu_samples = @($systemCpuSamples)
             gpu_peak_memory_used_mib_sampled = $gpuPeakMemory
             gpu_peak_utilization_percent_sampled = $gpuPeakUtilization
             gpu_sample_count = $gpuSamples.Count

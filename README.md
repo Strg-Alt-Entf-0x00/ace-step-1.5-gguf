@@ -223,6 +223,9 @@ with a deterministic synthetic reference fixture by default. Run
 `-ReferenceAudio`, `-LmModel`, and `-DitModel` to select other inputs. The
 fixture validates pipeline behavior, not music quality. The optional profiling
 build prints engine load, generation, and audio-understanding times to stderr.
+The standalone E2E report also samples total system CPU utilization alongside
+process-memory and GPU metrics, so background load can be reviewed rather than
+assumed to be low.
 
 ## Diagnostics
 
