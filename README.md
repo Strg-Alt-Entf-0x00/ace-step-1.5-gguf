@@ -319,8 +319,13 @@ Normal builds keep diagnostic output disabled.
 
 ## License and third-party components
 
-The library source is provided under the license in `LICENSE`. GGML, yyjson,
-model weights, reference audio, CUDA/Vulkan runtimes, and other upstream assets
-retain their respective licenses and terms. This repository does not include
-or redistribute model weights by default. Users are responsible for obtaining
-the rights required for their use and distribution.
+The original project source is provided under the PolyForm Noncommercial
+License 1.0.0 in `LICENSE`. It permits noncommercial use under its terms;
+commercial use requires separate permission from the rights holder. For
+commercial licensing inquiries, contact the
+[project owner](https://github.com/Strg-Alt-Entf-0x00).
+
+GGML, yyjson, model weights, reference audio, CUDA/Vulkan runtimes, and other
+upstream assets retain their respective licenses and terms. This repository
+does not include or redistribute model weights by default. Users are
+responsible for obtaining the rights required for their use and distribution.
