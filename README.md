@@ -208,7 +208,6 @@ For example, measure Qwen embedding Q4_K conversion three times:
 tools-py\acestep_benchmark_models.bat `
   --job Qwen3-Embedding-0.6B:q4_k `
   --repetitions 3 `
-  --results path\to\qwen-q4.json `
   --build-cache path\to\CMakeCache.txt
 ```
 

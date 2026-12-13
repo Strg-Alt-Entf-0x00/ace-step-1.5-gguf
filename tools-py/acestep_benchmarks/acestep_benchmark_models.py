@@ -355,14 +355,40 @@ def main() -> int:
             for model_name, quantization in converter.PRESETS["recommended"]
         ]
 
-    results_path = args.results or (
-        PROJECT_ROOT / ".data" / "benchmarks" /
-        f"conversion-{datetime.now(timezone.utc):%Y%m%dT%H%M%SZ}.json"
-    )
+    results_path = args.results
+    if results_path is None:
+        timestamp = datetime.now(timezone.utc).strftime("%Y-%m-%d_%H-%M-%S_UTC")
+        results_path = PROJECT_ROOT / ".data" / "benchmarks" / f"{timestamp}_conversion.json"
+        suffix = 1
+        while results_path.exists():
+            results_path = (
+                PROJECT_ROOT
+                / ".data"
+                / "benchmarks"
+                / f"{timestamp}_conversion_{suffix:02d}.json"
+            )
+            suffix += 1
     output_parent = results_path.parent.resolve()
     work_root = DEFAULT_WORK_ROOT.resolve()
     output_parent.mkdir(parents=True, exist_ok=True)
     work_root.mkdir(parents=True, exist_ok=True)
+    artifact_root = output_parent
+    if args.keep_artifacts:
+        artifact_timestamp = datetime.now(timezone.utc).strftime("%Y-%m-%d_%H-%M-%S_UTC")
+        artifact_root = PROJECT_ROOT / ".data" / "benchmarks" / "runs" / (
+            f"{artifact_timestamp}_conversion-artifacts"
+        )
+        suffix = 1
+        while artifact_root.exists():
+            artifact_root = (
+                PROJECT_ROOT
+                / ".data"
+                / "benchmarks"
+                / "runs"
+                / f"{artifact_timestamp}_conversion-artifacts_{suffix:02d}"
+            )
+            suffix += 1
+        artifact_root.mkdir(parents=True, exist_ok=False)
     input_root = args.input.resolve()
     build_cache = args.build_cache.resolve() if args.build_cache else None
 
@@ -374,7 +400,7 @@ def main() -> int:
                 quantization,
                 repetition,
                 input_root,
-                output_parent,
+                artifact_root,
                 work_root,
                 args.keep_artifacts,
                 args.quantizer.resolve() if args.quantizer else None,
@@ -398,6 +424,7 @@ def main() -> int:
             "input_root_name": input_root.name,
             "repetitions": args.repetitions,
             "kept_artifacts": args.keep_artifacts,
+            "artifacts_directory": artifact_root.name if args.keep_artifacts else None,
         },
         "results": results,
         "comparison": comparisons,
