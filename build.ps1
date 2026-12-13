@@ -104,10 +104,12 @@ try {
         'DEBUG' { '.builds\debug' }
     }
     $buildDirectory = Join-Path $repoRoot $buildRelative
+    $installDirectory = Join-Path $repoRoot '.dist\install'
     $configuration = if ($Profile -eq 'DEBUG') { 'Debug' } else { 'Release' }
     $configureArguments = @(
         '-S', $repoRoot,
         '-B', $buildDirectory,
+        "-DCMAKE_INSTALL_PREFIX=$installDirectory",
         '-DACESTEP_BUILD_TESTS=ON',
         '-DACESTEP_BUILD_EXAMPLES=ON',
         '-DACESTEP_BUILD_MODEL_TOOLS=ON',
