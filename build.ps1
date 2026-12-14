@@ -23,11 +23,11 @@ catch {
 
 $started = [DateTimeOffset]::Now
 $timestamp = $started.ToString('yyyy-MM-dd_HH-mm-ss')
-$logName = "${timestamp}_build_${Profile}.log"
+$logName = "${timestamp}_build.log"
 $logPath = Join-Path $logDirectory $logName
 $suffix = 1
 while (Test-Path -LiteralPath $logPath) {
-    $logName = "${timestamp}_build_${Profile}_$suffix.log"
+    $logName = '{0}_build_{1:D2}.log' -f $timestamp, $suffix
     $logPath = Join-Path $logDirectory $logName
     $suffix++
 }
@@ -53,7 +53,8 @@ function Write-BuildLog {
     $now = [DateTimeOffset]::Now
     $date = $now.ToString('yyyy-MM-dd')
     $time = $now.ToString('HH:mm:ss.fffzzz')
-    $line = "[$date] [$time] [$Level] [$Stage] $Message"
+    $normalizedLevel = $Level.PadRight(5)
+    $line = "[$date] [$time] [$normalizedLevel] [$Stage] $Message"
     $script:LogWriter.WriteLine($line)
     if ($Echo) {
         [Console]::Out.WriteLine($Message)
@@ -84,16 +85,12 @@ function Invoke-LoggedCommand {
     if ($commandExitCode -ne 0) {
         throw "$Executable $Stage failed with exit code $commandExitCode."
     }
+    Write-BuildLog -Level 'SUCCESS' -Stage $Stage -Message "Command completed successfully [exit=0]"
 }
 
 $exitCode = 0
 $stage = 'configure'
-$script:LogWriter.WriteLine('============================================================================')
-$script:LogWriter.WriteLine(' ACE-Step 1.5 GGUF Build Log')
-$script:LogWriter.WriteLine(' Encoding: UTF-8')
-$script:LogWriter.WriteLine(" Profile:  $Profile")
-$script:LogWriter.WriteLine(" Command:  build.ps1 -Profile $Profile")
-$script:LogWriter.WriteLine('============================================================================')
+Write-BuildLog -Level 'INFO ' -Stage 'build' -Message "ACE-Step 1.5 GGUF; UTF-8; profile=$Profile; command=build.ps1 -Profile $Profile" -Echo
 Write-BuildLog -Level 'START' -Stage 'build' -Message 'Build started' -Echo
 
 try {
