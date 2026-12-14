@@ -26,8 +26,3 @@
 !/.github/**
 !/.gitattributes
 !/.gitignore
-!/.tests/
-/.tests/benchmark-dev/
-/.tests/run_song_matrix.ps1
-!/.tests/multilingual_lyrics.json
-!/.tests/run_multilingual_duration_matrix.ps1
