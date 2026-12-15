@@ -247,7 +247,7 @@ The optional `acestep-gguf-convert` CLI is a thin wrapper over the same library
 API, useful for manual conversions and diagnostics. Build and run it with:
 
 ```powershell
-cmake --build .builds\release-check --config Release --target acestep-gguf-convert
+cmake --build .builds\Release-check --config Release --target acestep-gguf-convert
 tools-py\acestep_convert_all_models_cpp.bat --preset recommended
 ```
 

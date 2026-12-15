@@ -128,10 +128,10 @@ Write-BuildLog -Level 'START' -Stage 'build' -Message 'Build started' -Echo
 
 try {
     $buildRelative = switch ($Profile) {
-        'CPU' { '.builds\release-check' }
-        'CUDA' { '.builds\cuda-release' }
+        'CPU' { '.builds\Release-check' }
+        'CUDA' { '.builds\cuda-Release' }
         'E2E' { '.builds\e2e' }
-        'DEBUG' { '.builds\debug' }
+        'DEBUG' { '.builds\Debug' }
     }
     $buildDirectory = Join-Path $repoRoot $buildRelative
     $installDirectory = Join-Path $repoRoot '.dist\install'
