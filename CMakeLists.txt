@@ -5,7 +5,7 @@ endif()
 project(acestep_gguf VERSION 1.0.0 LANGUAGES CXX)
 
 if(CMAKE_INSTALL_PREFIX_INITIALIZED_TO_DEFAULT)
-    set(CMAKE_INSTALL_PREFIX "${PROJECT_SOURCE_DIR}/.dist/install" CACHE PATH
+    set(CMAKE_INSTALL_PREFIX "${PROJECT_SOURCE_DIR}/.dist/Release" CACHE PATH
         "Default project-local install staging directory" FORCE)
 endif()
 

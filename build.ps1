@@ -85,7 +85,7 @@ function Repair-StaleCMakeCache {
     $cachedSource = if ($sourceEntry) { $sourceEntry -replace '^CMAKE_HOME_DIRECTORY:INTERNAL=', '' } else { '' }
     $cachedBuild = if ($buildEntry) { $buildEntry -replace '^CMAKE_CACHEFILE_DIR:INTERNAL=', '' } else { '' }
     if (($cachedSource -and [System.IO.Path]::GetFullPath($cachedSource).TrimEnd([char[]]@('\', '/')) -ne $sourcePath) -or
-        ($cachedBuild -and [System.IO.Path]::GetFullPath($cachedBuild).TrimEnd([char[]]@('\', '/')) -ne $buildPath)) {
+        ($cachedBuild -and [System.IO.Path]::GetFullPath($cachedBuild).TrimEnd([char[]]@('\', '/')) -cne $buildPath)) {
         Write-BuildLog -Level 'WARN ' -Stage $Stage -Message "Stale CMake cache detected; recreating generated build directory '$buildPath'."
         Remove-Item -LiteralPath $buildPath -Recurse -Force -ErrorAction Stop
     }
@@ -128,14 +128,16 @@ Write-BuildLog -Level 'START' -Stage 'build' -Message 'Build started' -Echo
 
 try {
     $buildRelative = switch ($Profile) {
-        'CPU' { '.builds\Release-check' }
-        'CUDA' { '.builds\cuda-Release' }
-        'E2E' { '.builds\e2e' }
-        'DEBUG' { '.builds\Debug' }
+        'CPU' { '.builds\CPU\Release' }
+        'CUDA' { '.builds\CUDA\Release' }
+        'E2E' { '.builds\E2E\Release' }
+        'DEBUG' { '.builds\DEBUG\Debug' }
     }
     $buildDirectory = Join-Path $repoRoot $buildRelative
-    $installDirectory = Join-Path $repoRoot '.dist\install'
     $configuration = if ($Profile -eq 'DEBUG') { 'Debug' } else { 'Release' }
+    $installDirectory = Join-Path $repoRoot (
+        '.dist\' + $(if ($Profile -eq 'DEBUG') { 'DEBUG\Debug' } else { "$Profile\Release" })
+    )
     $configureArguments = @(
         '-S', $repoRoot,
         '-B', $buildDirectory,
