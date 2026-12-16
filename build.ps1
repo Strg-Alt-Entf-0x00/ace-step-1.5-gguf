@@ -202,6 +202,60 @@ try {
         '-C', $configuration,
         '--output-on-failure'
     )
+
+    $stage = 'install'
+    if (Test-Path -LiteralPath $installDirectory) {
+        Remove-Item -LiteralPath $installDirectory -Recurse -Force -ErrorAction Stop
+    }
+    Write-BuildLog -Level 'INFO ' -Stage 'install' -Message "Install directory: $installDirectory" -Echo
+    Invoke-LoggedCommand -Executable 'cmake' -Stage 'install' -Arguments @(
+        '--install', $buildDirectory,
+        '--config', $configuration
+    )
+
+    $consumerBuildDirectory = Join-Path $buildDirectory 'package-consumer'
+    $stage = 'package-consumer-configure'
+    Invoke-LoggedCommand -Executable 'cmake' -Stage $stage -Arguments @(
+        '-S', (Join-Path $repoRoot 'tests\package-consumer'),
+        '-B', $consumerBuildDirectory,
+        "-DCMAKE_PREFIX_PATH=$installDirectory"
+    )
+
+    $stage = 'package-consumer-build'
+    Invoke-LoggedCommand -Executable 'cmake' -Stage $stage -Arguments @(
+        '--build', $consumerBuildDirectory,
+        '--config', $configuration,
+        '--parallel', '4'
+    )
+
+    $stage = 'package-consumer-test'
+    Invoke-LoggedCommand -Executable 'ctest' -Stage $stage -Arguments @(
+        '--test-dir', $consumerBuildDirectory,
+        '-C', $configuration,
+        '--output-on-failure'
+    )
+
+    $packageTimestamp = $timestamp
+    $packageDirectory = Join-Path $repoRoot ".dist\packages\$packageTimestamp"
+    $packageSequence = 1
+    while (Test-Path -LiteralPath $packageDirectory) {
+        $packageTimestamp = '{0}_{1:D2}' -f $timestamp, $packageSequence
+        $packageDirectory = Join-Path $repoRoot ".dist\packages\$packageTimestamp"
+        $packageSequence++
+    }
+
+    $stage = 'package'
+    Write-BuildLog -Level 'INFO ' -Stage 'package' -Message "Package directory: $packageDirectory" -Echo
+    Invoke-LoggedCommand -Executable 'cpack' -Stage 'package' -Arguments @(
+        '--config', (Join-Path $buildDirectory 'CPackConfig.cmake'),
+        '-C', $configuration,
+        '-B', $packageDirectory
+    )
+
+    $packageStagingDirectory = Join-Path $packageDirectory '_CPack_Packages'
+    if (Test-Path -LiteralPath $packageStagingDirectory) {
+        Remove-Item -LiteralPath $packageStagingDirectory -Recurse -Force -ErrorAction Stop
+    }
 }
 catch {
     $exitCode = 1

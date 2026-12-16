@@ -39,7 +39,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1
 ```
 
 Every invocation records configure, build, and test output in a timestamped
-UTF-8 log. Select another profile when needed:
+UTF-8 log. After tests pass, it stages the installable CMake package, verifies
+it with a separate consumer build, and creates a ZIP archive. Select another
+profile when needed:
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1 -Profile CUDA
@@ -247,7 +249,7 @@ The optional `acestep-gguf-convert` CLI is a thin wrapper over the same library
 API, useful for manual conversions and diagnostics. Build and run it with:
 
 ```powershell
-cmake --build .builds\Release-check --config Release --target acestep-gguf-convert
+powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1 -Profile CPU
 tools-py\acestep_convert_all_models_cpp.bat --preset recommended
 ```
 
