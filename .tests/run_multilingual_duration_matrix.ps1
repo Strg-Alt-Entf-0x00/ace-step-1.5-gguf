@@ -87,6 +87,7 @@ foreach ($language in $Languages) {
     $caseKeys[$caseKey] = $true
     $cases.Add([pscustomobject]@{
         Language = $language
+        VocalLanguage = $language
         LanguageName = $entry.Value.name
         Lyrics = $entry.Value.lyrics
         DurationSeconds = $baseDuration
@@ -109,6 +110,13 @@ foreach ($language in $Languages) {
         if ($test.lyrics.Length -gt 4096) {
             throw "Lyrics for test '$($test.id)' exceed the documented 4096-character limit"
         }
+        $testVocalLanguage = $language
+        if ($test.PSObject.Properties.Name -contains 'vocal_language') {
+            $testVocalLanguage = [string] $test.vocal_language
+            if ([string]::IsNullOrWhiteSpace($testVocalLanguage) -or $testVocalLanguage.Length -gt 32) {
+                throw "Test '$($test.id)' has an invalid vocal_language value"
+            }
+        }
         if ([string]::IsNullOrWhiteSpace($test.caption) -or $test.caption.Length -gt 512) {
             throw "Test '$($test.id)' must have a caption no longer than 512 characters"
         }
@@ -121,6 +129,7 @@ foreach ($language in $Languages) {
         $caseKeys[$caseKey] = $true
         $cases.Add([pscustomobject]@{
             Language = $language
+            VocalLanguage = $testVocalLanguage
             LanguageName = $entry.Value.name
             Lyrics = $test.lyrics
             DurationSeconds = $testDuration
@@ -144,6 +153,7 @@ foreach ($duration in $EnglishDurationSweep) {
     $caseKeys[$caseKey] = $true
     $cases.Add([pscustomobject]@{
         Language = 'en'
+        VocalLanguage = 'en'
         LanguageName = $englishEntry.Value.name
         Lyrics = $englishEntry.Value.lyrics
         DurationSeconds = $duration
@@ -180,7 +190,7 @@ foreach ($case in $cases) {
         InferenceSteps = $InferenceSteps
         Caption = $caption
         Lyrics = $case.Lyrics
-        Language = $case.Language
+        Language = $case.VocalLanguage
         Bpm = 96
         Key = 'C major'
         Meter = '4/4'
@@ -207,6 +217,7 @@ foreach ($case in $cases) {
             case_id = $case.CaseId
             test_focus = $case.Focus
             language = $case.Language
+            requested_vocal_language = $case.VocalLanguage
             language_name = $case.LanguageName
             requested_duration_seconds = $case.DurationSeconds
             actual_duration_seconds = $report.timing.generated_audio_seconds
@@ -230,6 +241,7 @@ foreach ($case in $cases) {
             case_id = $case.CaseId
             test_focus = $case.Focus
             language = $case.Language
+            requested_vocal_language = $case.VocalLanguage
             language_name = $case.LanguageName
             requested_duration_seconds = $case.DurationSeconds
             actual_duration_seconds = $null
@@ -252,7 +264,7 @@ foreach ($case in $cases) {
 }
 
 $summary = [ordered]@{
-    schema_version = 1
+    schema_version = 2
     captured_at_utc = [DateTime]::UtcNow.ToString('o')
     reference_file = [System.IO.Path]::GetFileName($ReferenceAudio)
     reference_sha256 = (Get-FileHash -LiteralPath $ReferenceAudio -Algorithm SHA256).Hash

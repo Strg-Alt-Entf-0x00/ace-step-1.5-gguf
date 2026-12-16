@@ -107,6 +107,32 @@
       "focus": "Very short lyric, repeated hook, and a compact parenthetical ad-lib.",
       "caption": "Ten-second upbeat synth-pop tag with a clean lead vocal, handclaps, and one bright backing ad-lib.",
       "lyrics": "[Chorus]\nStay for the spark, stay for the sound;\n(hey!) turn the whole night around.\nStay for the spark, stay for the sound."
+    },
+    {
+      "language": "en",
+      "id": "bilingual-english-german",
+      "vocal_language": "unknown",
+      "duration_seconds": 30,
+      "focus": "English-German code-switching between sections and inside a shared refrain.",
+      "caption": "Bilingual English and German indie pop duet, alternating lead lines, acoustic guitar, and a shared chorus with soft harmonies.",
+      "lyrics": "[Verse 1 - English]\nA paper boat waits by the stairs;\nthe rain has stopped, the street still shines.\n[Verse 2 - German]\nIm Fenster zieht der Abend vorbei,\nein Licht bleibt noch für uns zwei.\n[Chorus - Together]\nWe leave one note beside the door;\ndu findest heim, auch ohne Wort.\n[Bridge - English and German]\nIf the road turns cold tonight,\ngeh langsam, ich bin nicht weit.\n[Final Chorus - Together]\nWe leave one note beside the door;\ndu findest heim, auch ohne Wort."
+    },
+    {
+      "language": "en",
+      "id": "bilingual-english-japanese",
+      "vocal_language": "unknown",
+      "duration_seconds": 30,
+      "focus": "English-Japanese code-switching across Latin and Japanese scripts, including a shared refrain.",
+      "caption": "Bilingual English and Japanese acoustic pop duet, gentle piano and guitar, clearly alternating vocal lines, and a warm shared refrain.",
+      "lyrics": "[Verse 1 - English]\nThe rain lets go of every roof;\na train moves slowly through the blue.\n[Verse 2 - Japanese]\n雨上がりの道を歩いて\n小さな灯りを見つけた\n[Chorus - Together]\nKeep one light for the road back home;\n帰る場所はここにある。\n[Bridge - English and Japanese]\nWe do not need the same words tonight;\nここからまた始めよう。\n[Final Chorus - Together]\nKeep one light for the road back home;\n帰る場所はここにある。"
+    },
+    {
+      "language": "en",
+      "id": "phonetic-text-and-vocables",
+      "duration_seconds": 30,
+      "focus": "IPA vowel symbols embedded in lyrics, followed by non-lexical sung vocables and a repeated hook.",
+      "caption": "Minimal vocal-led electronic pop, clearly articulated phonetic syllables in the verse, then expressive wordless vocals over a steady pulse.",
+      "lyrics": "[Intro - spoken]\nRead the sound, then let it ring.\n[Verse]\n/iː/ turns to /ɪ/ in the rain;\n/eɪ/ meets /æ/ and answers again.\n[Chorus]\nSing oh, mm, ah, la-la, la-la;\nlet the vowels carry what words can't say.\n[Post-Chorus]\n/uː/, /oʊ/, /ɑː/ - breathe, then begin;\n(ah-ah) let the quiet come in.\n[Final Chorus]\nSing oh, mm, ah, la-la, la-la;\nlet the vowels carry what words can't say."
     }
   ]
 }
