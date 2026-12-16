@@ -157,7 +157,7 @@ try {
         }
         'E2E' {
             if ([string]::IsNullOrWhiteSpace($ReferenceAudio)) {
-                $ReferenceAudio = Join-Path '.data' 'benchmarks\synthetic-reference.wav'
+                $ReferenceAudio = Join-Path 'tests' 'fixtures\synthetic-reference.wav'
             }
             if ([System.IO.Path]::IsPathRooted($ReferenceAudio)) {
                 $referencePath = [System.IO.Path]::GetFullPath($ReferenceAudio)

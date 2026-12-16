@@ -12,7 +12,7 @@ from pathlib import Path
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_OUTPUT = PROJECT_ROOT / ".data" / "benchmarks" / "synthetic-reference.wav"
+DEFAULT_OUTPUT = PROJECT_ROOT / "tests" / "fixtures" / "synthetic-reference.wav"
 
 
 def main() -> int:
