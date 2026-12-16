@@ -10,7 +10,6 @@ param(
 $ErrorActionPreference = 'Continue'
 $Profile = $Profile.ToUpperInvariant()
 $repoRoot = $PSScriptRoot
-$env:PYTHONPYCACHEPREFIX = Join-Path $repoRoot '.pycache'
 $logDirectory = Join-Path $repoRoot '.logs'
 
 try {

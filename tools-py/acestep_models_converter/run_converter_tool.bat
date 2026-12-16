@@ -4,7 +4,6 @@ setlocal
 set "TOOL_DIR=%~dp0"
 set "VENV_DIR=%TOOL_DIR%\.venv"
 set "VENV_PYTHON=%VENV_DIR%\Scripts\python.exe"
-for %%I in ("%TOOL_DIR%..\..\.pycache") do set "PYTHONPYCACHEPREFIX=%%~fI"
 
 if not defined CONVERTER_TOOL_SCRIPT (
     echo [ERROR] No converter tool script was specified.

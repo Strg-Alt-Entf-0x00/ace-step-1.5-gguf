@@ -6,7 +6,6 @@ set "TOOL_DIR=%SCRIPT_DIR%acestep_models_downloader"
 set "VENV_DIR=%TOOL_DIR%\.venv"
 set "VENV_PYTHON=%VENV_DIR%\Scripts\python.exe"
 set "DOWNLOADER_SCRIPT=%TOOL_DIR%\acestep_download_models_py.py"
-for %%I in ("%SCRIPT_DIR%..\.pycache") do set "PYTHONPYCACHEPREFIX=%%~fI"
 
 if not exist "%DOWNLOADER_SCRIPT%" (
     echo [ERROR] Downloader script not found: %DOWNLOADER_SCRIPT%
