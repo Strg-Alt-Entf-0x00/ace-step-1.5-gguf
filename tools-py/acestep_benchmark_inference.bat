@@ -9,5 +9,5 @@ if not exist "%PYTHON%" (
   exit /b 1
 )
 set "ACE_STEP_PYTHON_ROOT=%REFERENCE_ROOT%"
-"%PYTHON%" "%~dp0acestep_benchmarks\acestep_benchmark_inference.py" %*
+"%PYTHON%" "%PROJECT_ROOT%\.tools-py\acestep_benchmarks\acestep_benchmark_inference.py" %*
 exit /b %ERRORLEVEL%
