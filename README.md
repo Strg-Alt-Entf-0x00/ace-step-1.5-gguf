@@ -299,16 +299,31 @@ complete; it includes model loading, initialization, inference, and output
 encoding. Python saved FLAC while C++ saved PCM WAV, so serialization costs and
 file sizes are not directly comparable.
 
+This measures one model stack (1.7B LM and Turbo DiT, BF16), one text-to-music
+request, and one GPU. It is not a complete performance or quality matrix.
+Other model sizes, DiT variants, quantizations, backends, and generation tasks
+have not been compared publicly under the same protocol; no
+cross-implementation audio-quality score is available.
+
 ### Test conditions
 
 - **Run window:** 2026-12-12 23:38:59–23:47:17 UTC; three runs per backend,
   alternated on the same host.
-- **Hardware:** AMD Ryzen 7 9800X3D (8 cores / 8 logical processors), 31.1 GiB
-  system RAM, and NVIDIA GeForce RTX 3060 (12 GiB); Windows 11 Pro
-  (10.0.26200); NVIDIA driver 591.86. The Python process peaked at 21.9 GiB
-  private memory and 10,378 MiB of GPU memory. Background CPU utilization was
-  not recorded, so these runs cannot be described as having measured low
-  system load.
+
+| Host component | Recorded configuration |
+| --- | --- |
+| Operating system | Windows 11 Pro, build 26200 |
+| CPU | AMD Ryzen 7 9800X3D; 8 physical cores, 8 logical processors |
+| System memory | 31.1 GiB |
+| GPU | NVIDIA GeForce RTX 3060; 12 GiB VRAM |
+| NVIDIA driver | 591.86 |
+| CUDA | Toolkit 13.3 for C++; Python used PyTorch CUDA 12.8 |
+
+- **Sampled memory:** Python peaked at 21.9 GiB private process memory and
+  10,378 MiB GPU memory used. C++ peaked at 3.45–3.65 GiB working set and
+  7,829–7,957 MiB GPU memory used. Process-memory metrics differ and are not
+  directly comparable. Background CPU utilization was not recorded, so these
+  runs cannot be described as having measured low system load.
 - **Python:** reference commit
   [`ca1e85f`](https://github.com/ACE-Music/ACE-Step-1.5/commit/ca1e85fe9430179831e6bc6be790c332190a3866),
   Python 3.12.10, PyTorch 2.7.1+cu128 (CUDA 12.8).
