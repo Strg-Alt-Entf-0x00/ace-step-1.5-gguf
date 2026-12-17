@@ -119,6 +119,10 @@ def find_native_quantizer(explicit: Path | None = None) -> Path | None:
         Path("Release") / QUANTIZER_NAME,
         Path("bin") / QUANTIZER_NAME,
         Path("bin") / "Release" / QUANTIZER_NAME,
+        Path("Release") / "bin" / QUANTIZER_NAME,
+        Path("Release") / "bin" / "Release" / QUANTIZER_NAME,
+        Path("Debug") / "bin" / QUANTIZER_NAME,
+        Path("Debug") / "bin" / "Debug" / QUANTIZER_NAME,
     )
     candidates = tuple(
         build_dir / relative_path

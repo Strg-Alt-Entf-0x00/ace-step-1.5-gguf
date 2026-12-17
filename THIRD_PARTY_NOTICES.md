@@ -5,7 +5,7 @@ components and model files retain their own terms.
 
 ## Build dependencies
 
-- GGML v1.2.0 is fetched from <https://github.com/ggml-org/ggml> and is
+- GGML v1.3.0 is fetched from <https://github.com/ggml-org/ggml> and is
   licensed under MIT.
 - yyjson v0.13.0 is fetched from <https://github.com/ibireme/yyjson> and is
   licensed under MIT.

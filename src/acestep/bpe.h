@@ -79,20 +79,55 @@ static int utf8_codepoint(const char * s, int * advance) {
         *advance = 1;
         return c;
     }
+    const auto invalid = [advance]() {
+        *advance = 1;
+        return 0xFFFD;
+    };
     if ((c & 0xE0) == 0xC0) {
+        const unsigned char c1 = static_cast<unsigned char>(s[1]);
+        if (c < 0xC2 || (c1 & 0xC0) != 0x80) {
+            return invalid();
+        }
         *advance = 2;
-        return ((c & 0x1F) << 6) | (s[1] & 0x3F);
+        return ((c & 0x1F) << 6) | (c1 & 0x3F);
     }
     if ((c & 0xF0) == 0xE0) {
+        const unsigned char c1 = static_cast<unsigned char>(s[1]);
+        if ((c1 & 0xC0) != 0x80) {
+            return invalid();
+        }
+        const unsigned char c2 = static_cast<unsigned char>(s[2]);
+        if ((c2 & 0xC0) != 0x80) {
+            return invalid();
+        }
+        const int cp = ((c & 0x0F) << 12) | ((c1 & 0x3F) << 6) | (c2 & 0x3F);
+        if (cp < 0x800 || (cp >= 0xD800 && cp <= 0xDFFF)) {
+            return invalid();
+        }
         *advance = 3;
-        return ((c & 0x0F) << 12) | ((s[1] & 0x3F) << 6) | (s[2] & 0x3F);
+        return cp;
     }
     if ((c & 0xF8) == 0xF0) {
+        const unsigned char c1 = static_cast<unsigned char>(s[1]);
+        if ((c1 & 0xC0) != 0x80) {
+            return invalid();
+        }
+        const unsigned char c2 = static_cast<unsigned char>(s[2]);
+        if ((c2 & 0xC0) != 0x80) {
+            return invalid();
+        }
+        const unsigned char c3 = static_cast<unsigned char>(s[3]);
+        if ((c3 & 0xC0) != 0x80) {
+            return invalid();
+        }
+        const int cp = ((c & 0x07) << 18) | ((c1 & 0x3F) << 12) | ((c2 & 0x3F) << 6) | (c3 & 0x3F);
+        if (cp < 0x10000 || cp > 0x10FFFF) {
+            return invalid();
+        }
         *advance = 4;
-        return ((c & 0x07) << 18) | ((s[1] & 0x3F) << 12) | ((s[2] & 0x3F) << 6) | (s[3] & 0x3F);
+        return cp;
     }
-    *advance = 1;
-    return c;  // fallback
+    return invalid();
 }
 
 // Unicode category checks (simplified but covers Latin + common scripts)
@@ -252,6 +287,11 @@ static std::vector<std::string> gpt2_pre_tokenize(const std::string & text) {
             int start = i;
             while (i < len && is_digit((unsigned char) s[i])) {
                 i++;
+            }
+            if (i == start) {
+                i += adv;
+                chunks.push_back(std::string(s + start, i - start));
+                continue;
             }
             // GPT-2 regex matches single \p{N}, let's match one at a time
             // to be safe, but in practice consecutive digits usually merge anyway.

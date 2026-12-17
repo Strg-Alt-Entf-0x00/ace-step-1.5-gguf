@@ -4,8 +4,16 @@
 #include <cstdint>
 #include <fstream>
 #include <iostream>
+#include <iterator>
 #include <string>
 #include <vector>
+
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
 
 namespace {
 
@@ -130,13 +138,58 @@ bool write_wav(const std::string& path, const acestep::GeneratedAudio& audio) {
     return static_cast<bool>(file);
 }
 
+#ifdef _WIN32
+bool is_path_argument(int index) {
+    return index == 0 || (index >= 1 && index <= 6) || index == 21 || index == 22;
+}
+
+bool convert_windows_argument(const wchar_t* argument, int index, std::string* output) {
+    const bool is_path = is_path_argument(index);
+    const UINT code_page = is_path ? GetACP() : CP_UTF8;
+    const DWORD flags = code_page == CP_UTF8 ? WC_ERR_INVALID_CHARS : 0;
+    const int input_length = static_cast<int>(std::char_traits<wchar_t>::length(argument));
+    if (input_length == 0) {
+        output->clear();
+        return true;
+    }
+    const int required = WideCharToMultiByte(
+        code_page, flags, argument, input_length, nullptr, 0, nullptr, nullptr);
+    if (required == 0) {
+        return false;
+    }
+
+    output->resize(static_cast<size_t>(required));
+    const int written = WideCharToMultiByte(
+        code_page, flags, argument, input_length, output->data(), required, nullptr, nullptr);
+    if (written == 0) {
+        return false;
+    }
+    output->resize(static_cast<size_t>(written));
+    if (is_path) {
+        const DWORD decode_flags = code_page == CP_UTF8 ? MB_ERR_INVALID_CHARS : 0;
+        const int round_trip_length = MultiByteToWideChar(
+            code_page, decode_flags, output->data(), written, nullptr, 0);
+        if (round_trip_length != input_length) {
+            return false;
+        }
+        std::wstring round_trip(static_cast<size_t>(round_trip_length), L'\0');
+        if (MultiByteToWideChar(code_page, decode_flags, output->data(), written,
+                                round_trip.data(), round_trip_length) != round_trip_length ||
+            round_trip != std::wstring(argument, static_cast<size_t>(input_length))) {
+            return false;
+        }
+    }
+    return true;
+}
+#endif
+
 } // namespace
 
-int main(int argc, char** argv) {
+static int run_example(int argc, char** argv) {
     if (argc < 7) {
         std::cerr << "usage: acestep_generate_example <lm.gguf> <dit.gguf> "
                      "<text-encoder.gguf> <vae.gguf> <reference.wav|-> <output.wav> "
-                     "[caption] [lyrics] [sampler_mode] [language] [bpm] [key] [meter] [duration] [instrumental] [seed] [steps] [guidance] [shift] [thinking]\n";
+                     "[caption] [lyrics] [sampler_mode] [language] [bpm] [key] [meter] [duration] [instrumental] [seed] [steps] [guidance] [shift] [thinking] [audio_codes_file] [generated_audio_codes_file]\n";
         return 2;
     }
 
@@ -172,6 +225,18 @@ int main(int argc, char** argv) {
         request.lyrics = "[Instrumental]";
     }
     request.thinking = argc > 20 && std::string(argv[20]) == "thinking";
+    if (argc > 21 && std::string(argv[21]) != "-") {
+        std::ifstream codes_file(argv[21], std::ios::binary);
+        if (!codes_file) {
+            std::cerr << "failed to read audio codes: " << argv[21] << '\n';
+            return 1;
+        }
+        request.audio_codes.assign(std::istreambuf_iterator<char>(codes_file), std::istreambuf_iterator<char>());
+        if (request.audio_codes.empty()) {
+            std::cerr << "audio codes file is empty: " << argv[21] << '\n';
+            return 1;
+        }
+    }
     request.lm_batch_size = 1;
     request.batch_size = 1;
     if (has_reference_audio) {
@@ -184,6 +249,19 @@ int main(int argc, char** argv) {
         std::cerr << "generation failed: " << result.error() << '\n';
         return 1;
     }
+    if (argc > 22 && std::string(argv[22]) != "-") {
+        if (result->audios.empty() || result->audios.front().audio_codes.empty()) {
+            std::cerr << "generated audio codes are empty\n";
+            return 1;
+        }
+        std::ofstream codes_output(argv[22], std::ios::binary);
+        const std::string& audio_codes = result->audios.front().audio_codes;
+        if (!codes_output || !codes_output.write(audio_codes.data(),
+                                                  static_cast<std::streamsize>(audio_codes.size()))) {
+            std::cerr << "failed to write generated audio codes: " << argv[22] << '\n';
+            return 1;
+        }
+    }
     if (result->audios.empty() || !write_wav(argv[6], result->audios.front())) {
         std::cerr << "failed to write generated WAV: " << argv[6] << '\n';
         return 1;
@@ -191,3 +269,23 @@ int main(int argc, char** argv) {
     std::cout << "generated " << argv[6] << " with seed " << result->audios.front().seed << '\n';
     return 0;
 }
+
+#ifdef _WIN32
+int wmain(int argc, wchar_t** wide_argv) {
+    std::vector<std::string> converted_arguments(static_cast<size_t>(argc));
+    std::vector<char*> argv(static_cast<size_t>(argc));
+    for (int index = 0; index < argc; ++index) {
+        if (!convert_windows_argument(wide_argv[index], index, &converted_arguments[index])) {
+            std::cerr << "failed to convert command-line argument " << index
+                      << " to UTF-8 or the system path encoding\n";
+            return 2;
+        }
+        argv[index] = converted_arguments[index].data();
+    }
+    return run_example(argc, argv.data());
+}
+#else
+int main(int argc, char** argv) {
+    return run_example(argc, argv);
+}
+#endif

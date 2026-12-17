@@ -157,7 +157,7 @@ try {
         }
         'E2E' {
             if ([string]::IsNullOrWhiteSpace($ReferenceAudio)) {
-                $ReferenceAudio = Join-Path 'tests' 'fixtures\synthetic-reference.wav'
+                throw 'The E2E profile requires -ReferenceAudio <path>; no default fixture is bundled.'
             }
             if ([System.IO.Path]::IsPathRooted($ReferenceAudio)) {
                 $referencePath = [System.IO.Path]::GetFullPath($ReferenceAudio)
@@ -168,11 +168,20 @@ try {
             if (-not (Test-Path -LiteralPath $referencePath -PathType Leaf)) {
                 throw "E2E reference WAV not found: $referencePath"
             }
+            $e2eTimestamp = $timestamp
+            $e2eOutputDirectory = Join-Path $repoRoot ".data\e2e-runs\$e2eTimestamp"
+            $e2eSequence = 1
+            while (Test-Path -LiteralPath $e2eOutputDirectory) {
+                $e2eTimestamp = '{0}_{1:D2}' -f $timestamp, $e2eSequence
+                $e2eOutputDirectory = Join-Path $repoRoot ".data\e2e-runs\$e2eTimestamp"
+                $e2eSequence++
+            }
             $configureArguments += @(
                 '-DACESTEP_BUILD_E2E_TESTS=ON',
                 "-DACESTEP_E2E_REFERENCE_AUDIO=$referencePath",
                 "-DACESTEP_E2E_LM_MODEL=$LmModel",
-                "-DACESTEP_E2E_DIT_MODEL=$DitModel"
+                "-DACESTEP_E2E_DIT_MODEL=$DitModel",
+                "-DACESTEP_E2E_OUTPUT_DIRECTORY=$e2eOutputDirectory"
             )
         }
         'DEBUG' {
@@ -255,6 +264,18 @@ try {
     $packageStagingDirectory = Join-Path $packageDirectory '_CPack_Packages'
     if (Test-Path -LiteralPath $packageStagingDirectory) {
         Remove-Item -LiteralPath $packageStagingDirectory -Recurse -Force -ErrorAction Stop
+    }
+    $packageArtifacts = @(Get-ChildItem -LiteralPath $packageDirectory -File -ErrorAction Stop)
+    if ($packageArtifacts.Count -eq 0) {
+        throw "CPack did not create a package artifact in '$packageDirectory'."
+    }
+    foreach ($artifact in $packageArtifacts) {
+        $packageHash = Get-FileHash -LiteralPath $artifact.FullName -Algorithm SHA256 -ErrorAction Stop
+        $checksumPath = "$($artifact.FullName).sha256"
+        $checksumContent = '{0}  {1}{2}' -f $packageHash.Hash, $artifact.Name, [Environment]::NewLine
+        [System.IO.File]::WriteAllText($checksumPath, $checksumContent, $utf8)
+        Write-BuildLog -Level 'SUCCESS' -Stage 'package-checksum' `
+            -Message "SHA-256 recorded in '$checksumPath': $($packageHash.Hash)"
     }
 }
 catch {

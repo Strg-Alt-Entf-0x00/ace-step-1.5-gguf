@@ -112,6 +112,8 @@ struct GeneratedAudio {
     int seed = -1;
     // Resolved lyric text from the LM planner for this specific take, when available.
     std::string lyrics;
+    // Comma-separated audio-code IDs used for this take, when available.
+    std::string audio_codes;
 };
 
 struct GenerationResult {

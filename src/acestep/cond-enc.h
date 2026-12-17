@@ -252,7 +252,7 @@ static void cond_ggml_forward(CondGGML *           m,
         // XL: prepend learned CLS token -> [H, S_ref+1]
         // The CLS output at position 0 aggregates timbre across all frames.
         if (m->use_timbre_cls) {
-            struct ggml_tensor * cls = ggml_reshape_2d(ctx, m->timbre_cls, H, 1);
+            struct ggml_tensor * cls = ggml_reshape_2d(ctx, qwen3_f32(ctx, m->timbre_cls), H, 1);
             timbre_h                 = ggml_concat(ctx, cls, timbre_h, 1);
         }
 

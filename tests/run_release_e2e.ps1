@@ -3,9 +3,12 @@ param(
     [Parameter(Mandatory = $true)] [string] $ModelDirectory,
     [Parameter(Mandatory = $true)] [string] $ReferenceAudio,
     [Parameter(Mandatory = $true)] [string] $OutputDirectory,
+    [string] $AudioCodesFile = '',
+    [switch] $CaptureGeneratedAudioCodes,
     [string] $LmModelName = 'acestep-5Hz-lm-0.6B-Q8_0.gguf',
     [string] $DitModelName = 'acestep-v15-turbo-Q8_0.gguf',
     [string] $TextEncoderModelName = 'Qwen3-Embedding-0.6B-Q8_0.gguf',
+    [string] $VaeModelName = 'vae-BF16.gguf',
     [ValidateRange(1, 600)] [int] $DurationSeconds = 30,
     [ValidateRange(1, 1000)] [int] $InferenceSteps = 8,
     [string] $Caption = 'release validation electronic track',
@@ -22,6 +25,9 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+if ($CaptureGeneratedAudioCodes -and $AudioCodesFile) {
+    throw 'Generated audio-code capture is only supported for full LM generation.'
+}
 if (Test-Path -LiteralPath $OutputDirectory) {
     if (Get-ChildItem -LiteralPath $OutputDirectory -Force | Select-Object -First 1) {
         throw "Output directory must be new or empty: $OutputDirectory"
@@ -31,6 +37,7 @@ New-Item -ItemType Directory -Force -Path $OutputDirectory | Out-Null
 $OutputDirectory = (Resolve-Path -LiteralPath $OutputDirectory).Path
 $output = Join-Path $OutputDirectory 'release-e2e.wav'
 $reportPath = Join-Path $OutputDirectory 'release-e2e.json'
+$generatedAudioCodesPath = Join-Path $OutputDirectory 'generated-audio-codes.csv'
 function Find-Model([string] $name) {
     $match = Get-ChildItem -LiteralPath $ModelDirectory -Recurse -File -Filter $name | Select-Object -First 1
     if ($null -eq $match) { throw "Required model is missing: $name" }
@@ -143,11 +150,17 @@ function Get-Pcm16WavMetrics([string] $path) {
 $lm = Find-Model $LmModelName
 $dit = Find-Model $DitModelName
 $text = Find-Model $TextEncoderModelName
-$vae = Find-Model 'vae-BF16.gguf'
+$vae = Find-Model $VaeModelName
 
 $requiredInputs = @($Example)
 if ($ReferenceAudio -ne '-') {
     $requiredInputs += $ReferenceAudio
+}
+if ($AudioCodesFile) {
+    if ($Thinking) {
+        throw 'Audio-code replay requires Thinking = $false.'
+    }
+    $requiredInputs += $AudioCodesFile
 }
 foreach ($path in $requiredInputs) {
     if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
@@ -157,6 +170,18 @@ foreach ($path in $requiredInputs) {
 $Example = (Resolve-Path -LiteralPath $Example).Path
 if ($ReferenceAudio -ne '-') {
     $ReferenceAudio = (Resolve-Path -LiteralPath $ReferenceAudio).Path
+}
+if ($AudioCodesFile) {
+    $AudioCodesFile = (Resolve-Path -LiteralPath $AudioCodesFile).Path
+    $audioCodesText = [System.IO.File]::ReadAllText($AudioCodesFile)
+    if ([string]::IsNullOrWhiteSpace($audioCodesText)) {
+        throw "Audio-code replay file is empty: $AudioCodesFile"
+    }
+    $audioCodeIds = @($audioCodesText.Trim().Split(','))
+    if (@($audioCodeIds | Where-Object { $_ -notmatch '^\d+$' }).Count -gt 0) {
+        throw "Audio-code replay file must contain comma-separated integer IDs: $AudioCodesFile"
+    }
+    $audioCodeCount = $audioCodeIds.Count
 }
 
 $stopwatch = [System.Diagnostics.Stopwatch]::StartNew()
@@ -168,7 +193,9 @@ $stderr = ''
 $process = $null
 $peakWorkingSetBytes = [long] 0
 $wavMetrics = $null
-$durationTolerance = [Math]::Max(0.5, $DurationSeconds * 0.03)
+$generatedAudioCodeCount = $null
+$generatedAudioCodesMetadata = $null
+$durationTolerance = [Math]::Max(0.6, $DurationSeconds * 0.03)
 $gpuSamples = [System.Collections.Generic.List[object]]::new()
 $systemCpuSamples = [System.Collections.Generic.List[object]]::new()
 $hostCollectionErrors = [System.Collections.Generic.List[string]]::new()
@@ -190,6 +217,14 @@ $arguments = @(
     $Shift.ToString([Globalization.CultureInfo]::InvariantCulture),
     $(if ($Thinking) { 'thinking' } else { 'nothinking' })
 )
+if ($AudioCodesFile) {
+    $arguments += (Resolve-Path -LiteralPath $AudioCodesFile).Path
+} elseif ($CaptureGeneratedAudioCodes) {
+    $arguments += '-'
+}
+if ($CaptureGeneratedAudioCodes) {
+    $arguments += $generatedAudioCodesPath
+}
 $argumentString = ($arguments | ForEach-Object {
     $value = [string] $_
     '"' + ($value -replace '"', '\"') + '"'
@@ -294,9 +329,42 @@ try {
         throw "ACE-Step E2E example failed with exit code $exitCode"
     }
 
+    $generatedCodeMatch = [regex]::Match(
+        $stdout + "`n" + $stderr,
+        '\[LM-Phase2 Batch\d+\]\s+seed=\d+,\s*(\d+)\s+codes'
+    )
+    if ($generatedCodeMatch.Success) {
+        $generatedAudioCodeCount = [int] $generatedCodeMatch.Groups[1].Value
+    }
+    if ($CaptureGeneratedAudioCodes) {
+        if (-not (Test-Path -LiteralPath $generatedAudioCodesPath -PathType Leaf)) {
+            throw "Engine did not write generated audio codes: $generatedAudioCodesPath"
+        }
+        $generatedAudioCodesText = [System.IO.File]::ReadAllText($generatedAudioCodesPath).Trim()
+        if ($generatedAudioCodesText -notmatch '^\d+(,\d+)*$') {
+            throw "Generated audio codes are not a comma-separated integer sequence: $generatedAudioCodesPath"
+        }
+        $generatedAudioCodeIds = @($generatedAudioCodesText.Split(','))
+        if ($null -ne $generatedAudioCodeCount -and $generatedAudioCodeCount -ne $generatedAudioCodeIds.Count) {
+            throw "Generated audio-code count mismatch: log=$generatedAudioCodeCount file=$($generatedAudioCodeIds.Count)"
+        }
+        if ($null -eq $generatedAudioCodeCount) {
+            $generatedAudioCodeCount = $generatedAudioCodeIds.Count
+        }
+        $generatedAudioCodesMetadata = [ordered]@{
+            file = [System.IO.Path]::GetFileName($generatedAudioCodesPath)
+            bytes = (Get-Item -LiteralPath $generatedAudioCodesPath).Length
+            code_count = $generatedAudioCodeIds.Count
+            sha256 = (Get-FileHash -LiteralPath $generatedAudioCodesPath -Algorithm SHA256).Hash
+        }
+    }
+
     $wavMetrics = Get-Pcm16WavMetrics $output
-    if ([Math]::Abs($wavMetrics.duration_seconds - $DurationSeconds) -gt $durationTolerance) {
-        throw "Generated duration $($wavMetrics.duration_seconds)s differs from requested $($DurationSeconds)s beyond the $durationTolerance s tolerance"
+    if ($wavMetrics.duration_seconds -gt ($DurationSeconds + 0.01)) {
+        throw "Generated duration $($wavMetrics.duration_seconds)s exceeds the requested $($DurationSeconds)s"
+    }
+    if (($DurationSeconds - $wavMetrics.duration_seconds) -gt $durationTolerance) {
+        throw "Generated duration $($wavMetrics.duration_seconds)s is shorter than requested $($DurationSeconds)s by more than the $durationTolerance s tolerance"
     }
     if (-not $wavMetrics.is_non_silent) { throw "Generated output is silent: $output" }
     $status = 'passed'
@@ -305,6 +373,10 @@ try {
     throw
 } finally {
     $stopwatch.Stop()
+    $stdoutLogPath = Join-Path $OutputDirectory 'engine.stdout.log'
+    $stderrLogPath = Join-Path $OutputDirectory 'engine.stderr.log'
+    [System.IO.File]::WriteAllText($stdoutLogPath, $stdout, [System.Text.UTF8Encoding]::new($false))
+    [System.IO.File]::WriteAllText($stderrLogPath, $stderr, [System.Text.UTF8Encoding]::new($false))
     $outputBytes = 0
     $generatedDurationSeconds = 0.0
     $outputHash = $null
@@ -341,7 +413,7 @@ try {
         ($validSystemCpuSamples | Measure-Object -Property utilization_percent -Maximum).Maximum
     } else { $null }
     $report = [ordered]@{
-        schema_version = 2
+        schema_version = 3
         captured_at_utc = [DateTime]::UtcNow.ToString('o')
         status = $status
         exit_code = $exitCode
@@ -389,6 +461,20 @@ try {
             dit = [System.IO.Path]::GetFileName($dit)
             text_encoder = [System.IO.Path]::GetFileName($text)
             vae = [System.IO.Path]::GetFileName($vae)
+        }
+        audio_codes_replay = if ($AudioCodesFile) {
+            [ordered]@{
+                file = [System.IO.Path]::GetFileName($AudioCodesFile)
+                bytes = (Get-Item -LiteralPath $AudioCodesFile).Length
+                code_count = $audioCodeCount
+                sha256 = (Get-FileHash -LiteralPath $AudioCodesFile -Algorithm SHA256).Hash
+            }
+        } else { $null }
+        generated_audio_code_count = $generatedAudioCodeCount
+        generated_audio_codes = $generatedAudioCodesMetadata
+        logs = [ordered]@{
+            stdout = [System.IO.Path]::GetFileName($stdoutLogPath)
+            stderr = [System.IO.Path]::GetFileName($stderrLogPath)
         }
         reference = $referenceMetadata
         output = [ordered]@{

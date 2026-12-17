@@ -31,6 +31,8 @@ option(ACESTEP_VAE_IMPLICIT_GEMM "Enable the experimental implicit-GEMM VAE Conv
 set(ACESTEP_E2E_REFERENCE_AUDIO "" CACHE FILEPATH "16-bit PCM WAV used by the model-backed E2E test")
 set(ACESTEP_E2E_LM_MODEL "acestep-5Hz-lm-0.6B-Q8_0.gguf" CACHE STRING "LM GGUF filename used by the model-backed E2E test")
 set(ACESTEP_E2E_DIT_MODEL "acestep-v15-turbo-Q8_0.gguf" CACHE STRING "DiT GGUF filename used by the model-backed E2E test")
+set(ACESTEP_E2E_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/e2e-output" CACHE PATH
+    "Directory for model-backed E2E output and report")
 
 include(FetchContent)
 
@@ -42,7 +44,7 @@ if(NOT TARGET ggml)
     FetchContent_Declare(
         ggml
         GIT_REPOSITORY https://github.com/ggml-org/ggml.git
-        GIT_TAG v1.2.0
+        GIT_TAG v1.3.0
         GIT_SHALLOW TRUE
     )
 
@@ -51,10 +53,8 @@ if(NOT TARGET ggml)
     FetchContent_MakeAvailable(ggml)
 
     if(MSVC AND GGML_BACKEND_DL AND GGML_CPU_ALL_VARIANTS)
-        # GGML v1.2.0's MSVC variant setup defines __AVX512VBMI__ for the
-        # Cannon Lake and Ice Lake kernels, but omits GGML_AVX512_VBMI from
-        # their feature-score objects. Without this, those modules can tie
-        # with Skylake-X and be selected on CPUs that lack VBMI.
+        # Keep the VBMI feature visible to the MSVC CPU-variant feature
+        # scorers for Cannon Lake and Ice Lake.
         foreach(_variant cannonlake icelake)
             if(TARGET ggml-cpu-${_variant}-feats)
                 target_compile_definitions(ggml-cpu-${_variant}-feats PRIVATE GGML_AVX512_VBMI)
@@ -209,7 +209,7 @@ if(ACESTEP_BUILD_E2E_TESTS)
             -Example "$<TARGET_FILE:acestep_generate_example>"
             -ModelDirectory "${CMAKE_CURRENT_SOURCE_DIR}/.models"
             -ReferenceAudio "${ACESTEP_E2E_REFERENCE_AUDIO}"
-            -OutputDirectory "${CMAKE_BINARY_DIR}/e2e-output"
+            -OutputDirectory "${ACESTEP_E2E_OUTPUT_DIRECTORY}"
             -LmModelName "${ACESTEP_E2E_LM_MODEL}"
             -DitModelName "${ACESTEP_E2E_DIT_MODEL}"
     )

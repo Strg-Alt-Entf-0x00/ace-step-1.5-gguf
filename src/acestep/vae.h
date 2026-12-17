@@ -60,28 +60,47 @@ struct VAEGGML {
     std::vector<float> scratch_in;  // transposed input [64 * T]
 };
 
+static std::vector<float> vae_get_tensor_f32(const GGUFModel & gf, const std::string & name) {
+    struct ggml_tensor * tensor = ggml_get_tensor(gf.meta, name.c_str());
+    if (!tensor) {
+        fprintf(stderr, "[VAE] FATAL: tensor '%s' not found\n", name.c_str());
+        exit(1);
+    }
+
+    const struct ggml_type_traits * traits = ggml_get_type_traits(tensor->type);
+    if (!traits || !traits->to_float) {
+        fprintf(stderr, "[VAE] FATAL: unsupported type %d for tensor '%s'\n", tensor->type, name.c_str());
+        exit(1);
+    }
+
+    const auto element_count = ggml_nelements(tensor);
+    std::vector<float> values(static_cast<std::size_t>(element_count));
+    traits->to_float(gf_get_data(gf, name.c_str()), values.data(), element_count);
+    return values;
+}
+
 // Load helpers
 // Fuse weight_norm: w = g*v/||v||, write f32 into pre-allocated ggml_tensor
 // Works for Conv1d [OC,IC,K]: weight_norm normalizes over dim=0 (shape[0]).
 static void vae_fuse_wn(struct ggml_tensor * dst, const GGUFModel & gf, const std::string & pfx) {
     struct ggml_tensor * mv     = ggml_get_tensor(gf.meta, (pfx + ".weight_v").c_str());
-    const uint16_t *     g      = (const uint16_t *) gf_get_data(gf, (pfx + ".weight_g").c_str());
-    const uint16_t *     v      = (const uint16_t *) gf_get_data(gf, (pfx + ".weight_v").c_str());
+    const auto           g      = vae_get_tensor_f32(gf, pfx + ".weight_g");
+    const auto           v      = vae_get_tensor_f32(gf, pfx + ".weight_v");
     // PyTorch dim0 is ggml ne[n_dims-1]
     int                  n_dims = ggml_n_dims(mv);
     int                  dim0   = (int) mv->ne[n_dims - 1];
     int                  fan    = (int) (ggml_nelements(mv) / dim0);
     std::vector<float>   w(dim0 * fan);
     for (int d = 0; d < dim0; d++) {
-        float gv  = ggml_bf16_to_fp32(*(const ggml_bf16_t *) &g[d]);
+        float gv  = g[d];
         float nsq = 0;
         for (int i = 0; i < fan; i++) {
-            float vv = ggml_bf16_to_fp32(*(const ggml_bf16_t *) &v[d * fan + i]);
+            float vv = v[d * fan + i];
             nsq += vv * vv;
         }
         float s = gv / (sqrtf(nsq) + 1e-12f);
         for (int i = 0; i < fan; i++) {
-            float vv       = ggml_bf16_to_fp32(*(const ggml_bf16_t *) &v[d * fan + i]);
+            float vv       = v[d * fan + i];
             w[d * fan + i] = vv * s;
         }
     }
@@ -101,22 +120,22 @@ static void vae_fuse_wn(struct ggml_tensor * dst, const GGUFModel & gf, const st
 // So we transpose during fuse: data[k_oc * IC + ic] = fused[ic * K_OC + k_oc].
 static void vae_fuse_wn_ct(struct ggml_tensor * dst, const GGUFModel & gf, const std::string & pfx) {
     struct ggml_tensor * mv     = ggml_get_tensor(gf.meta, (pfx + ".weight_v").c_str());
-    const uint16_t *     g      = (const uint16_t *) gf_get_data(gf, (pfx + ".weight_g").c_str());
-    const uint16_t *     v      = (const uint16_t *) gf_get_data(gf, (pfx + ".weight_v").c_str());
+    const auto           g      = vae_get_tensor_f32(gf, pfx + ".weight_g");
+    const auto           v      = vae_get_tensor_f32(gf, pfx + ".weight_v");
     int                  n_dims = ggml_n_dims(mv);
     int                  dim0   = (int) mv->ne[n_dims - 1];           // IC
     int                  fan    = (int) (ggml_nelements(mv) / dim0);  // K * OC
     std::vector<float>   w(dim0 * fan);
     for (int d = 0; d < dim0; d++) {  // d = ic
-        float gv  = ggml_bf16_to_fp32(*(const ggml_bf16_t *) &g[d]);
+        float gv  = g[d];
         float nsq = 0;
         for (int i = 0; i < fan; i++) {
-            float vv = ggml_bf16_to_fp32(*(const ggml_bf16_t *) &v[d * fan + i]);
+            float vv = v[d * fan + i];
             nsq += vv * vv;
         }
         float s = gv / (sqrtf(nsq) + 1e-12f);
         for (int i = 0; i < fan; i++) {  // i = k_oc
-            float vv        = ggml_bf16_to_fp32(*(const ggml_bf16_t *) &v[d * fan + i]);
+            float vv        = v[d * fan + i];
             w[i * dim0 + d] = vv * s;    // transposed: [k_oc * IC + ic]
         }
     }
@@ -133,10 +152,10 @@ static void vae_fuse_wn_ct(struct ggml_tensor * dst, const GGUFModel & gf, const
 static void vae_load_snake(struct ggml_tensor * dst, const GGUFModel & gf, const std::string & name) {
     struct ggml_tensor * mt  = ggml_get_tensor(gf.meta, name.c_str());
     int                  C   = (int) mt->ne[1];  // PyTorch [1,C,1] -> ggml ne=[1,C,1], middle dim
-    const uint16_t *     raw = (const uint16_t *) gf_get_data(gf, name.c_str());
+    const auto           raw = vae_get_tensor_f32(gf, name);
     std::vector<float>   d(C);
     for (int i = 0; i < C; i++) {
-        d[i] = expf(ggml_bf16_to_fp32(*(const ggml_bf16_t *) &raw[i]));
+        d[i] = expf(raw[i]);
     }
     ggml_backend_tensor_set(dst, d.data(), 0, C * sizeof(float));
 }
@@ -145,10 +164,10 @@ static void vae_load_snake(struct ggml_tensor * dst, const GGUFModel & gf, const
 static void vae_load_snake_inv(struct ggml_tensor * dst, const GGUFModel & gf, const std::string & name) {
     struct ggml_tensor * mt  = ggml_get_tensor(gf.meta, name.c_str());
     int                  C   = (int) mt->ne[1];
-    const uint16_t *     raw = (const uint16_t *) gf_get_data(gf, name.c_str());
+    const auto           raw = vae_get_tensor_f32(gf, name);
     std::vector<float>   d(C);
     for (int i = 0; i < C; i++) {
-        d[i] = 1.0f / expf(ggml_bf16_to_fp32(*(const ggml_bf16_t *) &raw[i]));
+        d[i] = 1.0f / expf(raw[i]);
     }
     ggml_backend_tensor_set(dst, d.data(), 0, C * sizeof(float));
 }
@@ -157,10 +176,10 @@ static void vae_load_snake_inv(struct ggml_tensor * dst, const GGUFModel & gf, c
 static void vae_load_bias(struct ggml_tensor * dst, const GGUFModel & gf, const std::string & name) {
     struct ggml_tensor * mt  = ggml_get_tensor(gf.meta, name.c_str());
     int                  C   = (int) mt->ne[0];  // 1D: ne[0] = C
-    const uint16_t *     raw = (const uint16_t *) gf_get_data(gf, name.c_str());
+    const auto           raw = vae_get_tensor_f32(gf, name);
     std::vector<float>   d(C);
     for (int i = 0; i < C; i++) {
-        d[i] = ggml_bf16_to_fp32(*(const ggml_bf16_t *) &raw[i]);
+        d[i] = raw[i];
     }
     ggml_backend_tensor_set(dst, d.data(), 0, C * sizeof(float));
 }

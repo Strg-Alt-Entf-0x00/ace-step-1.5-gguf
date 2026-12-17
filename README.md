@@ -1,10 +1,9 @@
 # ACE-Step 1.5 GGUF
 
-Standalone C++23 inference library for ACE-Step 1.5 GGUF models.
-
-The project is an embeddable engine, not a desktop application. It has no GUI,
-HTTP server, audio-device layer, or bundled model weights. Host applications
-provide decoded audio buffers and explicit model paths through the public API.
+Standalone C++23 inference library for ACE-Step 1.5 GGUF models. Host
+applications provide explicit model paths and audio buffers through the public
+API. File decoding, output encoding, and audio-device integration are handled
+by the host application.
 
 ## Features
 
@@ -19,6 +18,18 @@ provide decoded audio buffers and explicit model paths through the public API.
 The public headers are `include/acestep/engine.hpp` and
 `include/acestep/model_converter.hpp`. Version `1.x` preserves the public API;
 incompatible API changes require a new major version.
+
+## Adapter training
+
+This project provides adapter inference, not training. For a separate
+ACE-Step 1.5 training toolkit supporting LoRA and other adapter types, see
+[Side-Step](https://github.com/koda-dernet/Side-Step). It is an independent
+third-party project; compatibility of its adapter outputs with this library is
+not guaranteed, so verify the target model and adapter format before use.
+
+**Status notice (checked 2026-12-16):** Side-Step currently marks itself
+deprecated and says it will receive critical maintenance only before planned
+archival on 2027-03-01. Check its repository for current status.
 
 ## Requirements
 
@@ -41,7 +52,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1
 Every invocation records configure, build, and test output in a timestamped
 UTF-8 log. After tests pass, it stages the installable CMake package, verifies
 it with a separate consumer build, and creates a ZIP archive. Select another
-profile when needed:
+profile when needed. Release archives are placed in a timestamped directory
+and accompanied by a SHA-256 checksum file:
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1 -Profile CUDA
@@ -49,8 +61,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1 -Profile DEBUG
 ```
 
 The CUDA profile requires its SDK and drivers. The optional model-backed E2E
-profile uses a deterministic synthetic reference-audio fixture by default.
-Override the WAV or model filenames with the corresponding parameters:
+profile requires a reference WAV and model files. Supply the WAV and model
+filenames with the corresponding parameters:
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1 `
@@ -121,8 +133,10 @@ and retains every model, so callers should use it only when their device has
 sufficient headroom.
 
 `AudioBuffer` uses interleaved stereo `float` samples; `GeneratedAudio` uses
-planar stereo `float` samples. File decoding, encoding, and audio-device
-integration belong to the host application.
+planar stereo `float` samples. `GeneratedAudio` also exposes the resolved
+lyrics and, when available, the comma-separated audio-code IDs used for that
+take. File decoding, encoding, and audio-device integration belong to the host
+application.
 
 ## Download original checkpoints and convert
 
@@ -196,6 +210,34 @@ mixed `Q4_K_M` and `Q5_K_M` schemes. Unsupported Safetensors dtypes fail
 explicitly rather than producing a partial model. Q8_0 is quantized by the
 Python converter; K-quant formats use the bundled native ggml tool.
 
+### Q8_0 conversion integrity record
+
+On 2026-12-16 15:33–15:41 CET, all 14 supported runtime components were
+converted or confirmed present as Q8_0 GGUF files. All 16 available GGUF files
+(14 Q8_0 files, the recommended BF16 VAE, and BF16 Qwen encoder) were parsed
+successfully and SHA-256 hashed. Q8_0 is the requested profile, not a claim
+that every tensor uses Q8_0: some DiT and VAE tensors remain BF16 or F32. These
+checks verify file structure and integrity only; they do not establish
+inference compatibility or audio quality for every model. The end-to-end
+sections below list the combinations with recorded generation runs.
+
+| Component | Q8_0 GGUF file | SHA-256 |
+| --- | --- | --- |
+| 0.6B language model | `acestep-5Hz-lm-0.6B-Q8_0.gguf` | `60EDCB327BE6CB589087AC6F993E46F16466E03AB25CE798ECCF4AB599812588` |
+| 1.7B language model | `acestep-5Hz-lm-1.7B-Q8_0.gguf` | `15D1747A057549B6D555E1E1EEAE8B8AD6F34070AD452B0829E06898289A6B64` |
+| 4B language model | `acestep-5Hz-lm-4B-Q8_0.gguf` | `E30F18C26851D0234137C90CA16C342493E17E8B8247785BC293E0F3BAC85302` |
+| Turbo DiT | `acestep-v15-turbo-Q8_0.gguf` | `28A90F1DF514139D54E8175A934B683980BB0526C37922062439CB27FB354976` |
+| Base DiT | `acestep-v15-base-Q8_0.gguf` | `F838534CCA661CEB38ED45B6B5787CA4F8DE523DA7DCAC7F6CFF2FF6E944F5F4` |
+| SFT DiT | `acestep-v15-sft-Q8_0.gguf` | `C94DAC9C9CE9587ECDEFB79CECBEA1190275AACEC4ECA2CD6773562AFD3AB3B7` |
+| Turbo Shift1 DiT | `acestep-v15-turbo-shift1-Q8_0.gguf` | `1BF1367B7021EFD95E25E4A563528B2930C3643ED12AE459718DDABF6465DB9B` |
+| Turbo Shift3 DiT | `acestep-v15-turbo-shift3-Q8_0.gguf` | `78B913BC70ECD66D27DAB5305220AC03561796674FDE72AA45DB98C27D9BB38F` |
+| Turbo Continuous DiT | `acestep-v15-turbo-continuous-Q8_0.gguf` | `2A380ABB483871B19ABCFEAC4D821FD4017B244BD1A984D31DD78AE072918710` |
+| XL Base DiT | `acestep-v15-xl-base-Q8_0.gguf` | `DB9AF4B6CE71FFA754CF300738ED4081AB8A4D5BC3F693DEF4F3AAEB059CE81F` |
+| XL SFT DiT | `acestep-v15-xl-sft-Q8_0.gguf` | `CF5537A453C46F04CD85B9BC29B14E5E5F85C32E8E59B3D7FBC8B425FA8C2DAC` |
+| XL Turbo DiT | `acestep-v15-xl-turbo-Q8_0.gguf` | `5B0DAD3A23BBC27137BC8D400480205702C6F0E83E48802F3F563237F5B54EE0` |
+| Qwen3-Embedding 0.6B | `Qwen3-Embedding-0.6B-Q8_0.gguf` | `33EE8D63063B950F2DD7B6677BB70D1033D3D4F94D7EC260E5C484A3749ED313` |
+| VAE | `vae-Q8_0.gguf` | `500F67FE69CB691708D944701632FEDFB679DAF5A1C99826D04E23BC5C54F492` |
+
 ### Native C++ converter API
 
 The reusable converter is a C++ library target, independent of the Python
@@ -250,7 +292,7 @@ API, useful for manual conversions and diagnostics. Build and run it with:
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1 -Profile CPU
-tools-py\acestep_convert_all_models_cpp.bat --preset recommended
+tools-py\acestep_convert_all_models.bat --preset recommended
 ```
 
 Use `--help` for command options and `--list` to print paths without
@@ -263,52 +305,42 @@ licenses and terms published by their original repositories.
 
 ## Conversion benchmarks
 
-The converter benchmark records machine/build information, conversion time,
-throughput, GGUF size, tensor count, and tensor types. It requires the source
-checkpoints used by each job. K-quant jobs also require the native quantizer to
-be built. Temporary benchmark outputs are removed by default; use `--results`
-to choose where to save the JSON report.
-
-For example, measure Qwen embedding Q4_K conversion three times:
-
-```powershell
-tools-py\acestep_benchmark_models.bat `
-  --job Qwen3-Embedding-0.6B:q4_k `
-  --repetitions 3 `
-  --build-cache path\to\CMakeCache.txt
-```
-
-Use the same machine, build, and checkpoint inputs when comparing reports.
-These conversion timings do not measure inference speed or audio quality.
+Conversion timing experiments record the machine, build, checkpoint inputs,
+throughput, output size, and tensor types. Their results are implementation
+diagnostics, not inference-speed or audio-quality measurements, and are not
+used here as release-performance claims.
 
 ## Inference benchmark
 
-On 2026-12-12 UTC, a fresh-process text-to-music run was compared with the
-official [ACE-Step 1.5 Python implementation](https://github.com/ACE-Music/ACE-Step-1.5/tree/ca1e85fe9430179831e6bc6be790c332190a3866).
-This is a single-machine cold-start result, not a general performance or audio
-quality claim.
+On 2026-12-16, five fresh-process CUDA text-to-music runs per backend were
+measured against the pinned official
+[ACE-Step 1.5 Python implementation](https://github.com/ACE-Music/ACE-Step-1.5/tree/ca1e85fe9430179831e6bc6be790c332190a3866).
+This is a single-host result for one request, not a general performance or
+audio-quality claim.
 
-| Backend | Median wall time | Range (3 runs) | Generated audio |
+| Backend | Median fresh-process wall time | Range (5 runs) | Generated audio |
 | --- | ---: | ---: | ---: |
-| Official Python | 63.013 s | 59.578–70.251 s | 30.0 s |
-| This C++ implementation | 31.536 s | 30.807–38.700 s | 29.6 s |
+| Official Python | 63.466 s | 59.331–69.213 s | 30.0 s |
+| This C++ implementation | 32.279 s | 31.907–33.048 s | 29.6 s |
 
-The Python-to-C++ median wall-time ratio was 2.00× (63.013 / 31.536) in these
-runs. Wall time starts with a new process and ends when its audio file is
-complete; it includes model loading, initialization, inference, and output
-encoding. Python saved FLAC while C++ saved PCM WAV, so serialization costs and
-file sizes are not directly comparable.
+For this request, the Python-to-C++ median wall-time ratio was 1.97×; C++
+median wall time was 49.1% lower. Timing starts with a new process and ends
+after the audio file is written; it includes model loading, initialization,
+inference, and serialization. No explicit warm-up was used. Model files were
+local during the measured runs; Python was run in offline mode. An earlier
+setup attempt automatically fetched a missing local asset and is excluded from
+these results.
 
-This measures one model stack (1.7B LM and Turbo DiT, BF16), one text-to-music
-request, and one GPU. It is not a complete performance or quality matrix.
-Other model sizes, DiT variants, quantizations, backends, and generation tasks
-have not been compared publicly under the same protocol; no
-cross-implementation audio-quality score is available.
+This result covers one BF16 model stack, one text-to-music request, and one
+GPU. Python wrote FLAC and generated 30.0 seconds; C++ wrote PCM WAV and
+generated 29.6 seconds. The output-duration and encoding differences mean the
+ratio is an end-to-end invocation comparison, not a pure inference-kernel
+comparison.
 
 ### Test conditions
 
-- **Run window:** 2026-12-12 23:38:59–23:47:17 UTC; three runs per backend,
-  alternated on the same host.
+- **Run window:** 2026-12-16 16:29:54–16:39:29 UTC; five runs per backend on
+  the same host, with backend order interleaved.
 
 | Host component | Recorded configuration |
 | --- | --- |
@@ -319,70 +351,179 @@ cross-implementation audio-quality score is available.
 | NVIDIA driver | 591.86 |
 | CUDA | Toolkit 13.3 for C++; Python used PyTorch CUDA 12.8 |
 
-- **Sampled memory:** Python peaked at 21.9 GiB private process memory and
-  10,378 MiB GPU memory used. C++ peaked at 3.45–3.65 GiB working set and
-  7,829–7,957 MiB GPU memory used. Process-memory metrics differ and are not
-  directly comparable. Background CPU utilization was not recorded, so these
-  runs cannot be described as having measured low system load.
+- **Sampled memory:** median process working set was 13.26 GiB for Python
+  (12.89–13.61 GiB) and 3.65 GiB for C++ (3.46–3.66 GiB). Python private
+  process memory had a 21.14 GiB median (20.87–21.89 GiB); private memory is
+  not directly comparable to working set. Sampled GPU use is system-wide, not
+  process-attributed: 10,088–10,221 MiB during Python runs and 6,457–7,927 MiB
+  during C++ runs. System CPU peaks were 86–94% and 39–76%, respectively;
+  background processes and changing host load limit interpretation of both
+  system-wide counters.
 - **Python:** reference commit
   [`ca1e85f`](https://github.com/ACE-Music/ACE-Step-1.5/commit/ca1e85fe9430179831e6bc6be790c332190a3866),
   Python 3.12.10, PyTorch 2.7.1+cu128 (CUDA 12.8).
 - **C++:** project base revision
-  [`b3c874c`](https://github.com/Strg-Alt-Entf-0x00/ace-step-1.5-gguf/commit/b3c874ce19b30a979f51d42b8a5b3863bc6ff558),
-  CUDA Release build with CUDA Toolkit 13.3. The example was built with
-  reference audio disabled for this text-to-music request.
+  [`f9d5f94`](https://github.com/Strg-Alt-Entf-0x00/ace-step-1.5-gguf/commit/f9d5f9429a6c33dcbe1070220d2755b8b67f8825),
+  CUDA Release build with CUDA Toolkit 13.3. Tested executable SHA-256:
+  `560D2E62339E066036D88C3EEFBCB614A9FACBA611AFEE20FA997C25858785BE`.
+  The source tree had local modifications; the base commit alone does not
+  identify this executable.
 - **Models:** official 1.7B language model, Turbo DiT, Qwen3-Embedding 0.6B,
   and VAE; BF16 checkpoints for Python and corresponding BF16 GGUF files for
   C++. Both backends used eight CPU threads.
 - **Request:** fixed text-to-music input (SHA-256
   `e1c417583477b5ae9d351b0285c2956d5ba98fe91a861263bc33fd50446f37e0`);
   30-second vocal generation, seed 123456, 8 Euler steps, guidance 1.0,
-  shift 3.0, 120 BPM, C major, 4/4, English, with no reference audio.
-- **Method:** fresh process and no explicit warm-up for every run. Results are
-  medians and ranges, not best-case runs.
+  effective shift 1.0, 120 BPM, C major, 4/4, English, with no reference
+  audio. The upstream profiler uses its default shift; the C++ request used the
+  same value.
+- **Method:** fresh process, no explicit warm-up, and median plus full range
+  reported. One prompt and one seed do not represent other tasks, models,
+  quantizations, or hardware.
 
-To capture another Python reference run, prepare the pinned reference
-environment and provide the official model configuration directory:
-
-```powershell
-tools-py\acestep_prepare_inference_benchmark.bat
-tools-py\acestep_benchmark_inference.bat python-reference `
-  --mode profile --device cuda --lm-backend pt `
-  --config-path <official-model-config> --lm-model acestep-5Hz-lm-1.7B `
-  --example example_01.json --duration 30 --seed 123456 --no-warmup
-```
-
-The run manifest records host CPU, memory, GPU, and sampled system CPU
-utilization when supported.
+**Version scope:** the C++ result above used GGML v1.2.0. The project has since
+been upgraded to GGML v1.3.0, but the Python comparison has not been rerun on
+that version; the historical ratio is not a current-version comparison.
 
 <details>
 <summary>Model artifact SHA-256 checksums</summary>
 
-| Model | Python checkpoint file | SHA-256 | BF16 GGUF file | SHA-256 |
+| Model | Python checkpoint file | Checkpoint SHA-256 | C++ BF16 GGUF SHA-256 | Python BF16 GGUF SHA-256 |
 | --- | --- | --- | --- | --- |
-| 1.7B language model | `model.safetensors` | `F161689DA73E5ECEFA28FF780D51C2D92A00F056D021D7933C779ED5C6CD7DB8` | `acestep-5Hz-lm-1.7B-BF16.gguf` | `6E1B625CA8DC0BFE912FA7E16A563EC6E8C44E4199B612E3157E1E320A7D3077` |
-| Turbo DiT | `model.safetensors` | `3F6E0797FAD420A39BD33979EB6E840E30989E34A3794E843D23B60EC6E422D7` | `acestep-v15-turbo-BF16.gguf` | `C7B463B728CDCE2F3D4E5205FC5747D0344EBFEA37F19542F5236CD8A76CF462` |
-| Qwen3-Embedding 0.6B | `model.safetensors` | `0437E45C94563B09E13CB7A64478FC406947A93CB34A7E05870FC8DCD48E23FD` | `Qwen3-Embedding-0.6B-BF16.gguf` | `6F57900773FBD447B2943BC8126E2DC68ED009151BA89A47C14D1BE05D4C73DF` |
-| VAE | `diffusion_pytorch_model.safetensors` | `DA17EDB604C40DEAF09E9B24974E590D1CA83A374070E5D0884CFA4BED9A99B0` | `vae-BF16.gguf` | `0599862AC5D15CD308E1D2E368373AEA6C02E25EBD1737AD4A4562A0901B0EF8` |
+| 1.7B language model | `model.safetensors` | `F161689DA73E5ECEFA28FF780D51C2D92A00F056D021D7933C779ED5C6CD7DB8` | `6E1B625CA8DC0BFE912FA7E16A563EC6E8C44E4199B612E3157E1E320A7D3077` | `6E1B625CA8DC0BFE912FA7E16A563EC6E8C44E4199B612E3157E1E320A7D3077` |
+| Turbo DiT | `model.safetensors` | `3F6E0797FAD420A39BD33979EB6E840E30989E34A3794E843D23B60EC6E422D7` | `C7B463B728CDCE2F3D4E5205FC5747D0344EBFEA37F19542F5236CD8A76CF462` | `C7B463B728CDCE2F3D4E5205FC5747D0344EBFEA37F19542F5236CD8A76CF462` |
+| Qwen3-Embedding 0.6B | `model.safetensors` | `0437E45C94563B09E13CB7A64478FC406947A93CB34A7E05870FC8DCD48E23FD` | `6F57900773FBD447B2943BC8126E2DC68ED009151BA89A47C14D1BE05D4C73DF` | `2AF6F897688A97DB78171CF6DBFF2F892864978CD4641731A4421342FB3D5668` |
+| VAE | `diffusion_pytorch_model.safetensors` | `DA17EDB604C40DEAF09E9B24974E590D1CA83A374070E5D0884CFA4BED9A99B0` | `0599862AC5D15CD308E1D2E368373AEA6C02E25EBD1737AD4A4562A0901B0EF8` | `0599862AC5D15CD308E1D2E368373AEA6C02E25EBD1737AD4A4562A0901B0EF8` |
+
+The Qwen GGUF outputs are not byte-identical: the C++ converter output is
+1,196,890,592 bytes and the Python converter output is 1,196,890,624 bytes.
+Matching hashes for the other listed files establish byte identity only, not
+numerical equivalence or audio-quality parity.
 
 </details>
 
-This measures cold-start time on one GPU only. The backends do not produce
-identical waveforms, and matching a seed or request does not establish
-equivalent audio quality. The result does not represent warm, long-running
-services or other hardware.
+The audio files passed format, duration, and non-silence checks. A three-pair,
+three-seed A/B pilot was prepared with per-pair duration and RMS matching. On
+2026-12-16, one listener preferred Python in all three pairs. The engine
+mapping had been disclosed before feedback, so this is an unblinded, anecdotal
+observation from one prompt and one listener, not a quality result. Waveform
+differences, matching seeds, RMS, and spectral statistics cannot establish
+perceived music quality. No validated cross-engine perceptual score or
+listening-panel result is available yet.
 
 ## End-to-end and duration validation
 
-The model-backed E2E profile validates generation duration and output audio
-with a deterministic synthetic reference fixture by default. Run
-`build.ps1 -Profile E2E` to configure, build, and run it. Set
-`-ReferenceAudio`, `-LmModel`, and `-DitModel` to select other inputs. The
+The model-backed E2E profile validates generation duration and output audio.
+Run `build.ps1 -Profile E2E` with `-ReferenceAudio`, `-LmModel`, and
+`-DitModel` to supply the required inputs. The requested duration is a ceiling
+on generated audio-code frames: natural EOS can end generation earlier, but
+generation cannot exceed the request. E2E allows up to 0.6 seconds or 3%
+shortfall, whichever is greater. The
 fixture validates pipeline behavior, not music quality. The optional profiling
 build prints engine load, generation, and audio-understanding times to stderr.
-The standalone E2E report also samples total system CPU utilization alongside
-process-memory and GPU metrics, so background load can be reviewed rather than
-assumed to be low.
+Each run saves its report and audio in a uniquely timestamped local run
+directory. The report samples total system CPU utilization, process memory,
+and system-wide GPU counters; GPU readings are not attributed to the process.
+Review sampled system load rather than assuming it was low.
+
+### Recorded model-backed release validation (2026-12-16; GGML v1.2.0)
+
+One CPU run completed on 2026-12-16 at 14:45:24 UTC and one CUDA run at
+14:59:31 UTC. These validate generation and PCM output; they are not a
+performance benchmark or an assessment of musical quality.
+
+| Configuration | Model stack | Wall time | Audio duration | Peak process working set | Output check |
+| --- | --- | ---: | ---: | ---: | --- |
+| CPU Release | 1.7B LM Q8_0, Turbo DiT Q8_0, Qwen3-Embedding Q8_0, VAE BF16 | 48.149 s | 29.6 s | 5.03 GiB | PCM16 stereo, 48 kHz; non-silent; no clipped samples |
+| CUDA Release, Toolkit 13.3 | Same Q8_0/BF16 stack | 19.375 s | 30.0 s | 2.00 GiB | PCM16 stereo, 48 kHz; non-silent; no clipped samples |
+
+Both used the same 30-second English vocal request, 8 Euler steps, seed
+123456, and synthetic reference-audio fixture. The host was Windows 11 Pro
+(build 26200), Ryzen 7 9800X3D (8 cores / 8 logical processors), 31.1 GiB RAM,
+and RTX 3060 12 GiB; NVIDIA driver 591.86. The CPU profile selects no CUDA
+backend. System-wide CPU utilization peaked at 100% in the CPU run and 31% in
+the CUDA run. System-wide RTX 3060 telemetry peaked at 2,181 MiB / 15% during
+the CPU run and 8,092 MiB / 100% during the CUDA run; these GPU counters are
+host-wide and are not attributed to an individual process. Both outputs were
+within the configured 0.9-second duration tolerance. The CPU and CUDA Release
+builds each passed all 9 CTest tests and the installed-package consumer test.
+These are one run per backend and must not be compared directly with the
+multi-run CUDA/Python benchmark above.
+
+A CUDA multilingual and duration matrix completed on 2026-12-16 at
+21:22:57 UTC. It passed all 22 cases across English, German, French, Spanish,
+Italian, Portuguese, Japanese, Chinese, Korean, and Russian, including lyric
+features and requested durations from 10 to 120 seconds. The stack was the
+1.7B LM Q8_0, Turbo DiT Q8_0, Qwen3-Embedding Q8_0, and VAE BF16 on the host
+listed above. A Portuguese 10-second CPU Release smoke passed at 21:23:46 UTC
+with the same stack. These checks cover generation, duration, and output
+validity; they do not assess musical quality. This matrix used the pre-upgrade
+GGML v1.2.0 build and has not been rerun on v1.3.0.
+
+### Model-variant compatibility smokes (GGML v1.2.0, 2026-12-16)
+
+Additional single-run generation checks were completed on 2026-12-16 on the
+same Windows 11 / Ryzen 7 9800X3D / RTX 3060 host. Each requested 30 seconds,
+used 8 Euler steps, seed 123456, and the synthetic reference-audio fixture.
+All rows below passed the duration and non-silent PCM checks.
+
+| Backend and component | Model variant | Wall time | Audio duration |
+| --- | --- | ---: | ---: |
+| CUDA LM | 0.6B Q8_0, Turbo DiT Q8_0, Qwen Q8_0, VAE BF16 | 9.883 s | 29.84 s |
+| CUDA LM | 1.7B Q8_0, Turbo DiT Q8_0, Qwen Q8_0, VAE BF16 | 19.375 s | 30.0 s |
+| CUDA LM | 4B Q8_0, Turbo DiT Q8_0, Qwen Q8_0, VAE BF16 | 20.009 s | 29.6 s |
+| CUDA DiT | Base Q8_0 | 20.374 s | 30.0 s |
+| CUDA DiT | SFT Q8_0 | 13.811 s | 30.0 s |
+| CUDA DiT | Turbo Shift1 Q8_0 | 16.032 s | 30.0 s |
+| CUDA DiT | Turbo Shift3 Q8_0 | 16.434 s | 30.0 s |
+| CUDA DiT | Turbo Continuous Q8_0 | 15.239 s | 30.0 s |
+| CUDA DiT | XL Base Q8_0 | 20.799 s | 30.0 s |
+| CUDA DiT | XL SFT Q8_0 | 20.618 s | 30.0 s |
+| CUDA DiT | XL Turbo Q8_0 | 20.640 s | 30.0 s |
+| CUDA text encoder | Qwen3-Embedding BF16; 1.7B LM and Turbo DiT Q8_0; VAE BF16 | 17.265 s | 30.0 s |
+| CUDA VAE | VAE Q8_0; 1.7B LM, Turbo DiT, and Qwen text encoder Q8_0 | 14.444 s | 30.0 s |
+| CPU combined | XL Base Q8_0, Qwen Q8_0, VAE Q8_0 | 81.133 s | 29.6 s |
+
+DiT rows use the 1.7B Q8_0 language model, Qwen Q8_0 text encoder, and BF16
+VAE. These are compatibility smokes, not repeated performance benchmarks or
+audio-quality evaluations. They cover the listed combinations only, not every
+cross-product of model variants, quantizations, samplers, and hardware.
+
+On 2026-12-16, a component-level K-quant compatibility cross-test converted
+BF16 LM, Turbo DiT, and text-encoder sources with the native converter and
+generated 10-second smoke audio for Q4_K, Q5_K, and Q6_K variants on CPU and
+CUDA. The VAE kept its BF16 profile because the native converter has no
+eligible matrix tensors to quantize. The VAE also remains outside the K-quant
+cross-test for that technical reason. LM Q5_K on CPU and LM Q6_K on CUDA produced 9.2-second natural-EOS outputs in
+the first 10-second request; both were rerun with a 30-second ceiling and
+passed within the configured duration tolerance. The remaining sixteen matrix
+outcomes passed in the recorded 10-second smokes. These runs verify model loading, generation, PCM output, and
+non-silence only; they are not audio-quality comparisons or repeated
+performance benchmarks.
+
+### GGML 1.3.0 release validation and BF16 backend timings
+
+On 2026-12-17, the CPU and CUDA Release builds using official GGML v1.3.0 each
+passed 9/9 CTest tests, the installed-package consumer test, and a consumer
+test against the generated ZIP package. Three fresh-process BF16 E2E runs per
+backend were completed from 01:29 to 01:34 CET on the host listed above. The
+stack was the 1.7B language model, Turbo DiT, Qwen3-Embedding 0.6B, and VAE,
+all BF16. Both backends used the same 30-second English vocal request without
+reference audio, seed 123456, eight Euler steps, and four CPU threads.
+
+| Backend | Median wall time | Range (3 runs) | Generated audio |
+| --- | ---: | ---: | ---: |
+| CPU Release | 79.733 s | 77.692–83.684 s | 29.6 s |
+| CUDA Release, Toolkit 13.3 | 10.031 s | 9.934–15.321 s | 29.6 s |
+
+These are project backend measurements, not a comparison with another
+engine. Timing includes fresh-process startup, model loading, inference, and
+writing the output file. Runs were grouped by backend rather than interleaved;
+host or device state may affect the ranges. WAV hashes matched across repeats
+within each backend; repeatability does not establish cross-backend
+equivalence or audio quality. The CUDA build in this measurement used CUDA
+graphs disabled. No GGML v1.3.0 comparison against the Python implementation
+has been run.
 
 ## Diagnostics
 

@@ -14,8 +14,16 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $root = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
+function Resolve-ProjectPath([string] $path) {
+    $candidate = if ([System.IO.Path]::IsPathRooted($path)) {
+        $path
+    } else {
+        Join-Path $root $path
+    }
+    return (Resolve-Path -LiteralPath $candidate).Path
+}
 if ([string]::IsNullOrWhiteSpace($BuildDirectory)) {
-    $BuildDirectory = Join-Path $root '.builds\cuda-release'
+    $BuildDirectory = Join-Path $root '.builds\CUDA\Release'
 }
 if ([string]::IsNullOrWhiteSpace($ModelDirectory)) {
     $ModelDirectory = Join-Path $root '.models\gguf'
@@ -24,9 +32,12 @@ if ([string]::IsNullOrWhiteSpace($OutputDirectory)) {
     $timestamp = [DateTimeOffset]::UtcNow.ToString('yyyy-MM-dd_HH-mm-ss')
     $OutputDirectory = Join-Path $root ".data\benchmarks\runs\${timestamp}_multilingual-duration"
 }
-$BuildDirectory = (Resolve-Path $BuildDirectory).Path
-$ModelDirectory = (Resolve-Path $ModelDirectory).Path
-$ReferenceAudio = (Resolve-Path $ReferenceAudio).Path
+$BuildDirectory = Resolve-ProjectPath $BuildDirectory
+$ModelDirectory = Resolve-ProjectPath $ModelDirectory
+$ReferenceAudio = Resolve-ProjectPath $ReferenceAudio
+if (-not [System.IO.Path]::IsPathRooted($OutputDirectory)) {
+    $OutputDirectory = Join-Path $root $OutputDirectory
+}
 $OutputDirectory = [System.IO.Path]::GetFullPath($OutputDirectory)
 if (Test-Path -LiteralPath $OutputDirectory) {
     if (Get-ChildItem -LiteralPath $OutputDirectory -Force | Select-Object -First 1) {
@@ -170,7 +181,7 @@ foreach ($case in $cases) {
     $caseName = '{0}_{1}_{2}s' -f $case.Language, $case.CaseId, $case.DurationSeconds
     $caseDirectory = Join-Path $OutputDirectory $caseName
     New-Item -ItemType Directory -Force -Path $caseDirectory | Out-Null
-    $logPath = Join-Path $caseDirectory 'run.log'
+    $logPath = Join-Path $OutputDirectory "$caseName.run.log"
     $reportPath = Join-Path $caseDirectory 'release-e2e.json'
     $caption = if ([string]::IsNullOrWhiteSpace($case.Caption)) {
         "Uplifting melodic pop with expressive lead vocals sung in $($case.LanguageName)"
@@ -205,6 +216,9 @@ foreach ($case in $cases) {
         & $e2eScript @e2eParameters *> $logPath
     } catch {
         $runError = $_.Exception.Message
+    }
+    if (Test-Path -LiteralPath $logPath -PathType Leaf) {
+        Move-Item -LiteralPath $logPath -Destination (Join-Path $caseDirectory 'run.log')
     }
 
     if (Test-Path -LiteralPath $reportPath -PathType Leaf) {

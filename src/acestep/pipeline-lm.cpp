@@ -282,6 +282,7 @@ static std::vector<std::string> run_phase2_batch(Qwen3LM *                      
 
     // Build per-element prompts
     std::vector<std::vector<int>> prompts(N), unconds(N);
+    std::vector<int> max_audio_codes(N, 0);
     int                           max_tokens = 0;
     for (int i = 0; i < N; i++) {
         const AcePrompt & a   = shared_prompt ? aces[0] : aces[i];
@@ -293,7 +294,12 @@ static std::vector<std::string> run_phase2_batch(Qwen3LM *                      
         if (use_cfg) {
             unconds[i] = build_lm_prompt_uncond_with_cot(bpe, negative_prompt);
         }
-        int mt = (int) (a.duration * 5) + 100;
+        // Keep natural EOS, but never let a sequence exceed its requested duration.
+        const int target_codes = a.duration > 0.0f
+            ? std::max(1, static_cast<int>(a.duration * 5.0f))
+            : 0;
+        max_audio_codes[i] = target_codes;
+        int mt = target_codes > 0 ? target_codes - 1 : 100;
         if (mt > max_tokens) {
             max_tokens = mt;
         }
@@ -384,6 +390,10 @@ static std::vector<std::string> run_phase2_batch(Qwen3LM *                      
             seqs[i].done = true;
         } else if (tok >= AUDIO_CODE_BASE && tok < AUDIO_CODE_BASE + AUDIO_CODE_COUNT) {
             seqs[i].audio_codes.push_back(tok - AUDIO_CODE_BASE);
+            if (max_audio_codes[i] > 0 &&
+                static_cast<int>(seqs[i].audio_codes.size()) >= max_audio_codes[i]) {
+                seqs[i].done = true;
+            }
         }
     }
 
@@ -506,6 +516,10 @@ static std::vector<std::string> run_phase2_batch(Qwen3LM *                      
                 seqs[orig_i].done = true;
             } else {
                 seqs[orig_i].audio_codes.push_back(tok - AUDIO_CODE_BASE);
+                if (max_audio_codes[orig_i] > 0 &&
+                    static_cast<int>(seqs[orig_i].audio_codes.size()) >= max_audio_codes[orig_i]) {
+                    seqs[orig_i].done = true;
+                }
             }
         }
 

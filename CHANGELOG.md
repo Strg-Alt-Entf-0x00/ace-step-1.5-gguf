@@ -9,6 +9,10 @@ introduced are reconstructed from the available Git history.
 
 - Added profile-based PowerShell builds and tests for CPU, CUDA, E2E, and
   DEBUG configurations, with timestamped build logs.
+- Added SHA-256 sidecars for release archives and timestamped output
+  directories for model-backed E2E reports.
+- Corrected native converter and quantizer discovery in Visual Studio
+  multi-configuration build directories.
 - Documented model conversion and inference benchmark methods, test conditions,
   and measured results.
 - Routed CMake install staging and ZIP packages to their dedicated output
@@ -17,8 +21,15 @@ introduced are reconstructed from the available Git history.
 
 ### Changed
 
+- Updated the GGML dependency pin from v1.2.0 to the official v1.3.0 release.
 - Separated generated build output and local model assets from the source tree.
 - Corrected the private Python converter test location and its converter path.
+- Recorded checksums and structural validation for Q8_0 conversions of all
+  14 supported runtime components.
+- Cast the quantized XL timbre CLS token to F32 before concatenation, enabling
+  Q8_0 text-encoder inference with XL DiT variants.
+- Decode VAE parameters according to their GGUF tensor type instead of assuming
+  BF16 storage.
 - Licensed original project code under the PolyForm Noncommercial License
   1.0.0. Third-party components and assets retain their own terms.
 
