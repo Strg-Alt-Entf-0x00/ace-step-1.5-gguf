@@ -187,33 +187,25 @@ else()
     target_compile_options(acestep-core PRIVATE -Wall -Wextra -Wpedantic)
 endif()
 
-if(ACESTEP_BUILD_TESTS)
-    enable_testing()
-    add_subdirectory(tests)
-endif()
-
-if(ACESTEP_BUILD_EXAMPLES)
-    add_subdirectory(examples)
-endif()
-
 if(ACESTEP_BUILD_E2E_TESTS)
+    if(NOT ACESTEP_BUILD_TESTS)
+        message(FATAL_ERROR "ACESTEP_BUILD_E2E_TESTS requires ACESTEP_BUILD_TESTS=ON")
+    endif()
     if(NOT ACESTEP_BUILD_EXAMPLES)
         message(FATAL_ERROR "ACESTEP_BUILD_E2E_TESTS requires ACESTEP_BUILD_EXAMPLES=ON")
     endif()
     if(NOT ACESTEP_E2E_REFERENCE_AUDIO OR NOT EXISTS "${ACESTEP_E2E_REFERENCE_AUDIO}")
         message(FATAL_ERROR "ACESTEP_BUILD_E2E_TESTS requires ACESTEP_E2E_REFERENCE_AUDIO=<existing WAV path>")
     endif()
-    add_test(
-        NAME acestep_release_e2e
-        COMMAND powershell -NoProfile -ExecutionPolicy Bypass -File
-            "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_release_e2e.ps1"
-            -Example "$<TARGET_FILE:acestep_generate_example>"
-            -ModelDirectory "${CMAKE_CURRENT_SOURCE_DIR}/.models"
-            -ReferenceAudio "${ACESTEP_E2E_REFERENCE_AUDIO}"
-            -OutputDirectory "${ACESTEP_E2E_OUTPUT_DIRECTORY}"
-            -LmModelName "${ACESTEP_E2E_LM_MODEL}"
-            -DitModelName "${ACESTEP_E2E_DIT_MODEL}"
-    )
+endif()
+
+if(ACESTEP_BUILD_EXAMPLES)
+    add_subdirectory(examples)
+endif()
+
+if(ACESTEP_BUILD_TESTS)
+    enable_testing()
+    add_subdirectory(tests)
 endif()
 
 if(ACESTEP_ENABLE_INSTALL)

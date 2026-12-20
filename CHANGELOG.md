@@ -7,6 +7,8 @@ introduced are reconstructed from the available Git history.
 
 ### Added
 
+- Organized C++ unit, Python converter, and model-backed E2E tests into
+  separate test groups.
 - Added profile-based PowerShell builds and tests for CPU, CUDA, E2E, and
   DEBUG configurations, with timestamped build logs.
 - Added SHA-256 sidecars for release archives and timestamped output
