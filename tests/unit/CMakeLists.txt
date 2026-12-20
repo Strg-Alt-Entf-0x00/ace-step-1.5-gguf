@@ -89,7 +89,14 @@ foreach(ACESTEP_TEST_TARGET
 endforeach()
 
 set(ACESTEP_TEST_RUNTIME_PATH
-	"${CMAKE_BINARY_DIR}/bin/Release;${CMAKE_BINARY_DIR}/_deps/yyjson-build/Release")
+	"${CMAKE_BINARY_DIR}/bin"
+	"${CMAKE_BINARY_DIR}/_deps/yyjson-build")
+foreach(ACESTEP_TEST_CONFIG Debug Release RelWithDebInfo MinSizeRel)
+	list(APPEND ACESTEP_TEST_RUNTIME_PATH
+		"${CMAKE_BINARY_DIR}/bin/${ACESTEP_TEST_CONFIG}"
+		"${CMAKE_BINARY_DIR}/_deps/yyjson-build/${ACESTEP_TEST_CONFIG}"
+		"${CMAKE_BINARY_DIR}/_deps/ggml-build/src/${ACESTEP_TEST_CONFIG}")
+endforeach()
 if(ACESTEP_USE_CUDA)
 	set(ACESTEP_CUDA_ROOT "")
 	if(DEFINED ENV{CUDA_PATH})
