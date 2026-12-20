@@ -316,12 +316,23 @@ All presets are generated from the official Python checkpoints; no prebuilt
 community GGUF repository is required. Model files remain subject to the
 licenses and terms published by their original repositories.
 
-## Conversion benchmarks
+## Benchmarks
 
-Conversion timing experiments record the machine, build, checkpoint inputs,
-throughput, output size, and tensor types. Their results are implementation
-diagnostics, not inference-speed or audio-quality measurements, and are not
-used here as release-performance claims.
+The repeatable inference benchmark runs fresh processes, records each validated
+run, and summarizes median and range. It requires a built example and explicit
+local model inputs; it does not fetch models or comparison implementations:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\benchmarks\run_inference.ps1 `
+  -Example "path\to\acestep_generate_example.exe" `
+  -ModelDirectory "path\to\models" `
+  -Backend CUDA `
+  -Repeats 5
+```
+
+See the [benchmark guide](benchmarks/README.md) for measurement scope and
+requirements. Conversion timings are not published as release-performance
+claims.
 
 ## Inference benchmark
 

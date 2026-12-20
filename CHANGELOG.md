@@ -11,6 +11,8 @@ introduced are reconstructed from the available Git history.
   converter tests.
 - Organized C++ unit, Python converter, and model-backed E2E tests into
   separate test groups.
+- Added an opt-in repeated inference benchmark that records per-run reports
+  and summarizes median and range without downloading reference projects.
 - Added profile-based PowerShell builds and tests for CPU, CUDA, E2E, and
   DEBUG configurations, with timestamped build logs.
 - Added SHA-256 sidecars for release archives and timestamped output
