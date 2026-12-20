@@ -1,5 +1,10 @@
 # ACE-Step 1.5 GGUF
 
+[![Version](https://img.shields.io/badge/version-1.0.0-blue.svg)](https://github.com/Strg-Alt-Entf-0x00/ace-step-1.5-gguf/blob/main/CMakeLists.txt)
+[![License](https://img.shields.io/badge/license-PolyForm%20Noncommercial%201.0.0-blue.svg)](https://github.com/Strg-Alt-Entf-0x00/ace-step-1.5-gguf/blob/main/LICENSE)
+[![CI](https://github.com/Strg-Alt-Entf-0x00/ace-step-1.5-gguf/actions/workflows/ci.yml/badge.svg)](https://github.com/Strg-Alt-Entf-0x00/ace-step-1.5-gguf/actions/workflows/ci.yml)
+[![C++ standard](https://img.shields.io/badge/C%2B%2B-23-blue.svg)](https://github.com/Strg-Alt-Entf-0x00/ace-step-1.5-gguf/blob/main/CMakeLists.txt)
+
 Standalone C++23 inference library for ACE-Step 1.5 GGUF models. Host
 applications provide explicit model paths and audio buffers through the public
 API. File decoding, output encoding, and audio-device integration are handled
@@ -70,6 +75,14 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1 `
   -ReferenceAudio "path\to\reference.wav" `
   -LmModel "acestep-5Hz-lm-0.6B-Q8_0.gguf" `
   -DitModel "acestep-v15-turbo-Q8_0.gguf"
+```
+
+The Python converter tests use the converter's declared dependencies and can
+be run separately:
+
+```powershell
+python -m pip install -r tools-py\acestep_models_converter\requirements.txt
+python -m unittest discover -s tests\python -p "test_*.py"
 ```
 
 ## Install and consume

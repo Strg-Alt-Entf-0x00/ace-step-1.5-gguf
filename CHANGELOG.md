@@ -7,6 +7,8 @@ introduced are reconstructed from the available Git history.
 
 ### Added
 
+- Added GitHub Actions validation for the Windows CPU release build and Python
+  converter tests.
 - Organized C++ unit, Python converter, and model-backed E2E tests into
   separate test groups.
 - Added profile-based PowerShell builds and tests for CPU, CUDA, E2E, and
