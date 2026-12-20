@@ -1,0 +1,113 @@
+{
+    "schema_version":  2,
+    "captured_at_utc":  "2026-12-16T15:13:57.0497193Z",
+    "status":  "failed",
+    "exit_code":  0,
+    "error":  "Generated output is silent: D:\\github-repositorys\\CPP\\cpp-dev-components\\ace-step-1.5-gguf\\.data\\e2e-runs\\2026-12-16_16-13-46_cuda_vae-q8\\release-e2e.wav",
+    "host":  {
+                 "os_name":  "Microsoft Windows 11 Pro",
+                 "os_version":  "10.0.26200",
+                 "os_build":  "26200",
+                 "cpu":  "AMD Ryzen 7 9800X3D 8-Core Processor           ",
+                 "physical_core_count":  8,
+                 "logical_processor_count":  8,
+                 "system_memory_total_bytes":  33396543488,
+                 "gpu_nvidia_smi":  "NVIDIA GeForce RTX 3060, 591.86, 12288"
+             },
+    "host_collection_errors":  [
+
+                               ],
+    "timing":  {
+                   "elapsed_seconds":  9.34,
+                   "generated_audio_seconds":  30,
+                   "real_time_factor":  0.3113,
+                   "engine_profile_ms":  {
+
+                                         },
+                   "process_peak_working_set_bytes_sampled":  1384607744,
+                   "system_cpu_peak_utilization_percent_sampled":  67,
+                   "system_cpu_sample_count":  6,
+                   "system_cpu_samples":  [
+                                              {
+                                                  "elapsed_seconds":  2.5,
+                                                  "utilization_percent":  67,
+                                                  "sample_error_type":  null
+                                              },
+                                              {
+                                                  "elapsed_seconds":  3.8,
+                                                  "utilization_percent":  25,
+                                                  "sample_error_type":  null
+                                              },
+                                              {
+                                                  "elapsed_seconds":  5.2,
+                                                  "utilization_percent":  28,
+                                                  "sample_error_type":  null
+                                              },
+                                              {
+                                                  "elapsed_seconds":  6.5,
+                                                  "utilization_percent":  14,
+                                                  "sample_error_type":  null
+                                              },
+                                              {
+                                                  "elapsed_seconds":  7.8,
+                                                  "utilization_percent":  16,
+                                                  "sample_error_type":  null
+                                              },
+                                              {
+                                                  "elapsed_seconds":  9.2,
+                                                  "utilization_percent":  25,
+                                                  "sample_error_type":  null
+                                              }
+                                          ],
+                   "gpu_peak_memory_used_mib_sampled":  5178,
+                   "gpu_peak_utilization_percent_sampled":  100,
+                   "gpu_sample_count":  6,
+                   "gpu_sample_interval_seconds":  1,
+                   "pcm":  {
+                               "sample_rate_hz":  48000,
+                               "channels":  2,
+                               "bits_per_sample":  16,
+                               "duration_seconds":  30,
+                               "pcm_peak_abs":  0,
+                               "pcm_rms":  0,
+                               "pcm_sample_count":  2880000,
+                               "pcm_nonzero_samples":  0,
+                               "pcm_clipped_samples":  0,
+                               "is_non_silent":  false
+                           }
+               },
+    "request":  {
+                    "duration_seconds":  30,
+                    "duration_tolerance_seconds":  0.9,
+                    "inference_steps":  8,
+                    "sampler":  "euler",
+                    "seed":  123456,
+                    "language":  "en",
+                    "bpm":  120,
+                    "key":  "C major",
+                    "meter":  "4/4",
+                    "mode":  "vocal",
+                    "thinking":  true,
+                    "lyrics_characters":  37,
+                    "lyrics_sha256":  "2DD95F2181E0D8FAA7BB3AFF8CA01760CC6D48AA2E9C6D85437379651A7DE277",
+                    "guidance_scale":  1,
+                    "shift":  1
+                },
+    "models":  {
+                   "lm":  "acestep-5Hz-lm-1.7B-Q8_0.gguf",
+                   "dit":  "acestep-v15-turbo-Q8_0.gguf",
+                   "text_encoder":  "Qwen3-Embedding-0.6B-Q8_0.gguf",
+                   "vae":  "vae-Q8_0.gguf"
+               },
+    "reference":  {
+                      "used":  true,
+                      "file":  "synthetic-reference.wav",
+                      "bytes":  1920044,
+                      "sha256":  "D612513FDA1BD508E00ACE0D43CA96172904E6D15C6307E905204A5E796DE2DE"
+                  },
+    "output":  {
+                   "file":  "release-e2e.wav",
+                   "bytes":  5760044,
+                   "sha256":  "17E181B8C513A37F62FADCAA1DD973B02769D1A2D0ED999A5317BDF34076B8B3"
+               }
+}

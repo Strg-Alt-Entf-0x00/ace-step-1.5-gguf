@@ -1,0 +1,272 @@
+{
+    "schema_version":  3,
+    "captured_at_utc":  "2026-12-17T00:22:24.4771613Z",
+    "status":  "passed",
+    "exit_code":  0,
+    "error":  null,
+    "host":  {
+                 "os_name":  "Microsoft Windows 11 Pro",
+                 "os_version":  "10.0.26200",
+                 "os_build":  "26200",
+                 "cpu":  "AMD Ryzen 7 9800X3D 8-Core Processor           ",
+                 "physical_core_count":  8,
+                 "logical_processor_count":  8,
+                 "system_memory_total_bytes":  33396543488,
+                 "gpu_nvidia_smi":  "NVIDIA GeForce RTX 3060, 591.86, 12288"
+             },
+    "host_collection_errors":  [
+
+                               ],
+    "timing":  {
+                   "elapsed_seconds":  60.994,
+                   "generated_audio_seconds":  29.6,
+                   "real_time_factor":  2.0606,
+                   "engine_profile_ms":  {
+
+                                         },
+                   "process_peak_working_set_bytes_sampled":  5404663808,
+                   "system_cpu_peak_utilization_percent_sampled":  100,
+                   "system_cpu_sample_count":  37,
+                   "system_cpu_samples":  [
+                                              {
+                                                  "elapsed_seconds":  9.1,
+                                                  "utilization_percent":  100,
+                                                  "sample_error_type":  null
+                                              },
+                                              {
+                                                  "elapsed_seconds":  10.5,
+                                                  "utilization_percent":  100,
+                                                  "sample_error_type":  null
+                                              },
+                                              {
+                                                  "elapsed_seconds":  11.8,
+                                                  "utilization_percent":  100,
+                                                  "sample_error_type":  null
+                                              },
+                                              {
+                                                  "elapsed_seconds":  13.2,
+                                                  "utilization_percent":  100,
+                                                  "sample_error_type":  null
+                                              },
+                                              {
+                                                  "elapsed_seconds":  14.6,
+                                                  "utilization_percent":  100,
+                                                  "sample_error_type":  null
+                                              },
+                                              {
+                                                  "elapsed_seconds":  15.9,
+                                                  "utilization_percent":  60,
+                                                  "sample_error_type":  null
+                                              },
+                                              {
+                                                  "elapsed_seconds":  17.2,
+                                                  "utilization_percent":  36,
+                                                  "sample_error_type":  null
+                                              },
+                                              {
+                                                  "elapsed_seconds":  18.6,
+                                                  "utilization_percent":  15,
+                                                  "sample_error_type":  null
+                                              },
+                                              {
+                                                  "elapsed_seconds":  19.9,
+                                                  "utilization_percent":  49,
+                                                  "sample_error_type":  null
+                                              },
+                                              {
+                                                  "elapsed_seconds":  21.2,
+                                                  "utilization_percent":  75,
+                                                  "sample_error_type":  null
+                                              },
+                                              {
+                                                  "elapsed_seconds":  22.5,
+                                                  "utilization_percent":  19,
+                                                  "sample_error_type":  null
+                                              },
+                                              {
+                                                  "elapsed_seconds":  23.9,
+                                                  "utilization_percent":  20,
+                                                  "sample_error_type":  null
+                                              },
+                                              {
+                                                  "elapsed_seconds":  25.2,
+                                                  "utilization_percent":  100,
+                                                  "sample_error_type":  null
+                                              },
+                                              {
+                                                  "elapsed_seconds":  26.6,
+                                                  "utilization_percent":  100,
+                                                  "sample_error_type":  null
+                                              },
+                                              {
+                                                  "elapsed_seconds":  28.1,
+                                                  "utilization_percent":  100,
+                                                  "sample_error_type":  null
+                                              },
+                                              {
+                                                  "elapsed_seconds":  29.5,
+                                                  "utilization_percent":  100,
+                                                  "sample_error_type":  null
+                                              },
+                                              {
+                                                  "elapsed_seconds":  30.9,
+                                                  "utilization_percent":  100,
+                                                  "sample_error_type":  null
+                                              },
+                                              {
+                                                  "elapsed_seconds":  32.4,
+                                                  "utilization_percent":  100,
+                                                  "sample_error_type":  null
+                                              },
+                                              {
+                                                  "elapsed_seconds":  33.8,
+                                                  "utilization_percent":  100,
+                                                  "sample_error_type":  null
+                                              },
+                                              {
+                                                  "elapsed_seconds":  35.3,
+                                                  "utilization_percent":  100,
+                                                  "sample_error_type":  null
+                                              },
+                                              {
+                                                  "elapsed_seconds":  36.8,
+                                                  "utilization_percent":  100,
+                                                  "sample_error_type":  null
+                                              },
+                                              {
+                                                  "elapsed_seconds":  38.2,
+                                                  "utilization_percent":  100,
+                                                  "sample_error_type":  null
+                                              },
+                                              {
+                                                  "elapsed_seconds":  39.6,
+                                                  "utilization_percent":  100,
+                                                  "sample_error_type":  null
+                                              },
+                                              {
+                                                  "elapsed_seconds":  41,
+                                                  "utilization_percent":  100,
+                                                  "sample_error_type":  null
+                                              },
+                                              {
+                                                  "elapsed_seconds":  42.5,
+                                                  "utilization_percent":  100,
+                                                  "sample_error_type":  null
+                                              },
+                                              {
+                                                  "elapsed_seconds":  43.9,
+                                                  "utilization_percent":  100,
+                                                  "sample_error_type":  null
+                                              },
+                                              {
+                                                  "elapsed_seconds":  45.3,
+                                                  "utilization_percent":  32,
+                                                  "sample_error_type":  null
+                                              },
+                                              {
+                                                  "elapsed_seconds":  46.7,
+                                                  "utilization_percent":  100,
+                                                  "sample_error_type":  null
+                                              },
+                                              {
+                                                  "elapsed_seconds":  48.1,
+                                                  "utilization_percent":  100,
+                                                  "sample_error_type":  null
+                                              },
+                                              {
+                                                  "elapsed_seconds":  49.5,
+                                                  "utilization_percent":  100,
+                                                  "sample_error_type":  null
+                                              },
+                                              {
+                                                  "elapsed_seconds":  50.9,
+                                                  "utilization_percent":  100,
+                                                  "sample_error_type":  null
+                                              },
+                                              {
+                                                  "elapsed_seconds":  52.4,
+                                                  "utilization_percent":  100,
+                                                  "sample_error_type":  null
+                                              },
+                                              {
+                                                  "elapsed_seconds":  54.1,
+                                                  "utilization_percent":  100,
+                                                  "sample_error_type":  null
+                                              },
+                                              {
+                                                  "elapsed_seconds":  55.6,
+                                                  "utilization_percent":  100,
+                                                  "sample_error_type":  null
+                                              },
+                                              {
+                                                  "elapsed_seconds":  57.2,
+                                                  "utilization_percent":  100,
+                                                  "sample_error_type":  null
+                                              },
+                                              {
+                                                  "elapsed_seconds":  58.8,
+                                                  "utilization_percent":  100,
+                                                  "sample_error_type":  null
+                                              },
+                                              {
+                                                  "elapsed_seconds":  60.6,
+                                                  "utilization_percent":  100,
+                                                  "sample_error_type":  null
+                                              }
+                                          ],
+                   "gpu_peak_memory_used_mib_sampled":  2360,
+                   "gpu_peak_utilization_percent_sampled":  59,
+                   "gpu_sample_count":  37,
+                   "gpu_sample_interval_seconds":  1,
+                   "pcm":  {
+                               "sample_rate_hz":  48000,
+                               "channels":  2,
+                               "bits_per_sample":  16,
+                               "duration_seconds":  29.6,
+                               "pcm_peak_abs":  29203,
+                               "pcm_rms":  5830.08,
+                               "pcm_sample_count":  2841600,
+                               "pcm_nonzero_samples":  2841230,
+                               "pcm_clipped_samples":  0,
+                               "is_non_silent":  true
+                           }
+               },
+    "request":  {
+                    "duration_seconds":  30,
+                    "duration_tolerance_seconds":  0.9,
+                    "inference_steps":  8,
+                    "sampler":  "euler",
+                    "seed":  123456,
+                    "language":  "en",
+                    "bpm":  120,
+                    "key":  "C major",
+                    "meter":  "4/4",
+                    "mode":  "vocal",
+                    "thinking":  true,
+                    "lyrics_characters":  259,
+                    "lyrics_sha256":  "7C33F9BFA46BEB54442B2BBF9D831CA01244F4F30544C48C6B66436A2E755284",
+                    "guidance_scale":  1,
+                    "shift":  1
+                },
+    "models":  {
+                   "lm":  "acestep-5Hz-lm-1.7B-Q8_0.gguf",
+                   "dit":  "acestep-v15-turbo-Q8_0.gguf",
+                   "text_encoder":  "Qwen3-Embedding-0.6B-Q8_0.gguf",
+                   "vae":  "vae-BF16.gguf"
+               },
+    "audio_codes_replay":  null,
+    "generated_audio_code_count":  148,
+    "generated_audio_codes":  null,
+    "logs":  {
+                 "stdout":  "engine.stdout.log",
+                 "stderr":  "engine.stderr.log"
+             },
+    "reference":  {
+                      "used":  false
+                  },
+    "output":  {
+                   "file":  "release-e2e.wav",
+                   "bytes":  5683244,
+                   "sha256":  "7809EA01BCEEA138E4AEDC9CAC12D9229D3076F4A85D4A330BCF35FC19CE881D"
+               }
+}
