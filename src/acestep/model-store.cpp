@@ -14,6 +14,7 @@
 
 #include "gguf-weights.h"
 #include "model-store-budget.h"
+#include "profile.h"
 #include "timer.h"
 
 #include <cassert>
@@ -366,6 +367,7 @@ Qwen3LM * store_require_lm(ModelStore * s, const ModelKey & k) {
     if (s->policy != EVICT_NEVER) {
         evict_all_except(s, k);
     }
+    ACESTEP_PROFILE_SCOPE("model.load.language_model");
     Timer     t;
     Qwen3LM * m = new Qwen3LM();
     if (!qw3lm_load(m, k.path.c_str(), k.max_seq, k.n_kv_sets)) {
@@ -385,6 +387,7 @@ Qwen3GGML * store_require_text_enc(ModelStore * s, const ModelKey & k) {
     if (s->policy != EVICT_NEVER) {
         evict_all_except(s, k);
     }
+    ACESTEP_PROFILE_SCOPE("model.load.text_encoder");
     Timer       t;
     Qwen3GGML * m = new Qwen3GGML();
     if (!qwen3_load_text_encoder(m, k.path.c_str())) {
@@ -404,6 +407,7 @@ CondGGML * store_require_cond_enc(ModelStore * s, const ModelKey & k) {
     if (s->policy != EVICT_NEVER) {
         evict_all_except(s, k);
     }
+    ACESTEP_PROFILE_SCOPE("model.load.condition_encoder");
     Timer      t;
     CondGGML * m = new CondGGML();
     if (!cond_ggml_load(m, k.path.c_str())) {
@@ -423,6 +427,7 @@ DiTGGML * store_require_dit(ModelStore * s, const ModelKey & k) {
     if (s->policy != EVICT_NEVER) {
         evict_all_except(s, k);
     }
+    ACESTEP_PROFILE_SCOPE("model.load.dit");
     Timer        t;
     DiTGGML *    m       = new DiTGGML();
     const char * adapter = k.adapter_path.empty() ? nullptr : k.adapter_path.c_str();
@@ -443,6 +448,7 @@ VAEEncoder * store_require_vae_enc(ModelStore * s, const ModelKey & k) {
     if (s->policy != EVICT_NEVER) {
         evict_all_except(s, k);
     }
+    ACESTEP_PROFILE_SCOPE("model.load.vae_encoder");
     Timer        t;
     VAEEncoder * m = new VAEEncoder();
     vae_enc_load(m, k.path.c_str());  // exit(1) on failure, returns void
@@ -459,6 +465,7 @@ VAEGGML * store_require_vae_dec(ModelStore * s, const ModelKey & k) {
     if (s->policy != EVICT_NEVER) {
         evict_all_except(s, k);
     }
+    ACESTEP_PROFILE_SCOPE("model.load.vae_decoder");
     Timer     t;
     VAEGGML * m = new VAEGGML();
     vae_ggml_load(m, k.path.c_str());  // exit(1) on failure, returns void
@@ -475,6 +482,7 @@ TokGGML * store_require_fsq_tok(ModelStore * s, const ModelKey & k) {
     if (s->policy != EVICT_NEVER) {
         evict_all_except(s, k);
     }
+    ACESTEP_PROFILE_SCOPE("model.load.fsq_tokenizer");
     Timer     t;
     TokGGML * m = new TokGGML();
     if (!tok_ggml_load(m, k.path.c_str())) {
@@ -494,6 +502,7 @@ DetokGGML * store_require_fsq_detok(ModelStore * s, const ModelKey & k) {
     if (s->policy != EVICT_NEVER) {
         evict_all_except(s, k);
     }
+    ACESTEP_PROFILE_SCOPE("model.load.fsq_detokenizer");
     Timer       t;
     DetokGGML * m = new DetokGGML();
     if (!detok_ggml_load(m, k.path.c_str())) {

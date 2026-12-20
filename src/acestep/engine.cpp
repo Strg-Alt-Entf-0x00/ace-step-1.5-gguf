@@ -4,11 +4,9 @@
 #include "pipeline-lm.h"
 #include "pipeline-synth.h"
 #include "pipeline-understand.h"
+#include "profile.h"
 #include "request.h"
 #include "task-types.h"
-#if ACESTEP_ENABLE_PROFILING
-#include "timer.h"
-#endif
 
 #include <algorithm>
 #include <cmath>
@@ -16,27 +14,9 @@
 #include <memory>
 #include <sstream>
 #include <utility>
-#if ACESTEP_ENABLE_PROFILING
-#include <cstdio>
-#endif
 
 namespace acestep {
 namespace {
-
-#if ACESTEP_ENABLE_PROFILING
-class ProfileScope {
-public:
-    explicit ProfileScope(const char* operation) : operation_(operation) {}
-
-    ~ProfileScope() {
-        std::fprintf(stderr, "[Profile] %s elapsed_ms=%.3f\n", operation_, timer_.ms());
-    }
-
-private:
-    const char* operation_;
-    Timer timer_;
-};
-#endif
 
 bool cancelled(void* data) {
     const auto* callback = static_cast<const CancelCallback*>(data);
@@ -226,9 +206,7 @@ Engine::Engine(Engine&&) noexcept = default;
 Engine& Engine::operator=(Engine&&) noexcept = default;
 
 std::expected<void, std::string> Engine::load() {
-#if ACESTEP_ENABLE_PROFILING
-    ProfileScope profile("engine.load");
-#endif
+    ACESTEP_PROFILE_SCOPE("engine.load");
     if (impl_->loaded) {
         return {};
     }
@@ -270,7 +248,10 @@ std::expected<void, std::string> Engine::load() {
     lm_params.use_fa = impl_->options.use_flash_attention;
     lm_params.use_batch_cfg = impl_->options.use_batch_cfg;
     lm_params.clamp_fp16 = impl_->options.clamp_fp16;
-    impl_->lm = ace_lm_load(impl_->store, &lm_params);
+    {
+        ACESTEP_PROFILE_SCOPE("engine.load.language_model");
+        impl_->lm = ace_lm_load(impl_->store, &lm_params);
+    }
     if (!impl_->lm) {
         return std::unexpected("failed to load ACE-Step language model");
     }
@@ -287,7 +268,10 @@ std::expected<void, std::string> Engine::load() {
     synth_params.clamp_fp16 = impl_->options.clamp_fp16;
     synth_params.vae_chunk = impl_->options.vae_chunk_size;
     synth_params.vae_overlap = impl_->options.vae_overlap_size;
-    impl_->synth = ace_synth_load(impl_->store, &synth_params);
+    {
+        ACESTEP_PROFILE_SCOPE("engine.load.synthesis_pipeline");
+        impl_->synth = ace_synth_load(impl_->store, &synth_params);
+    }
     if (!impl_->synth) {
         return std::unexpected("failed to load ACE-Step synthesis pipeline");
     }
@@ -302,7 +286,10 @@ std::expected<void, std::string> Engine::load() {
     understand_params.use_fa = impl_->options.use_flash_attention;
     understand_params.vae_chunk = impl_->options.vae_chunk_size;
     understand_params.vae_overlap = impl_->options.vae_overlap_size;
-    impl_->understand = ace_understand_load(impl_->store, &understand_params);
+    {
+        ACESTEP_PROFILE_SCOPE("engine.load.understanding_pipeline");
+        impl_->understand = ace_understand_load(impl_->store, &understand_params);
+    }
     if (!impl_->understand) {
         return std::unexpected("failed to load ACE-Step audio understanding pipeline");
     }
@@ -313,9 +300,7 @@ std::expected<void, std::string> Engine::load() {
 
 std::expected<GenerationResult, std::string> Engine::generate(
     const GenerationRequest& request, CancelCallback cancel) {
-#if ACESTEP_ENABLE_PROFILING
-    ProfileScope profile("engine.generate");
-#endif
+    ACESTEP_PROFILE_SCOPE("engine.generate");
     if (request.batch_size < 1 || request.batch_size > impl_->options.max_batch) {
         return std::unexpected("batch_size is outside the configured range");
     }
@@ -352,36 +337,47 @@ std::expected<GenerationResult, std::string> Engine::generate(
         }
     }
 
-    const AudioBuffer reference_audio = resample_audio(request.reference_audio);
-    const AudioBuffer source_audio = resample_audio(request.source_audio);
+    AudioBuffer reference_audio;
+    AudioBuffer source_audio;
+    {
+        ACESTEP_PROFILE_SCOPE("engine.generate.audio_resampling");
+        reference_audio = resample_audio(request.reference_audio);
+        source_audio = resample_audio(request.source_audio);
+    }
 
     AceRequest base_request;
-    copy_request(request, &base_request);
-    request_resolve_seed(&base_request);
-    if (base_request.lm_seed < 0) {
-        base_request.lm_seed = base_request.seed;
-    } else {
-        request_resolve_lm_seed(&base_request);
-    }
-    std::vector<AceRequest> requests(static_cast<size_t>(request.batch_size), base_request);
-    if (!request.seeds.empty()) {
-        if (request.seeds.size() > static_cast<size_t>(request.batch_size)) {
-            return std::unexpected("seeds contains more entries than batch_size");
+    std::vector<AceRequest> requests;
+    {
+        ACESTEP_PROFILE_SCOPE("engine.generate.request_setup");
+        copy_request(request, &base_request);
+        request_resolve_seed(&base_request);
+        if (base_request.lm_seed < 0) {
+            base_request.lm_seed = base_request.seed;
+        } else {
+            request_resolve_lm_seed(&base_request);
         }
-        for (size_t index = 0; index < requests.size(); ++index) {
-            if (index < request.seeds.size()) {
-                requests[index].seed = request.seeds[index];
-            } else {
-                requests[index].seed = base_request.seed + static_cast<int64_t>(index);
+        requests.assign(static_cast<size_t>(request.batch_size), base_request);
+        if (!request.seeds.empty()) {
+            if (request.seeds.size() > static_cast<size_t>(request.batch_size)) {
+                return std::unexpected("seeds contains more entries than batch_size");
             }
-            if (requests[index].seed < 0) {
-                request_resolve_seed(&requests[index]);
+            for (size_t index = 0; index < requests.size(); ++index) {
+                if (index < request.seeds.size()) {
+                    requests[index].seed = request.seeds[index];
+                } else {
+                    requests[index].seed = base_request.seed + static_cast<int64_t>(index);
+                }
+                if (requests[index].seed < 0) {
+                    request_resolve_seed(&requests[index]);
+                }
+                requests[index].lm_seed = base_request.lm_seed;
             }
-            requests[index].lm_seed = base_request.lm_seed;
         }
     }
     if (request.thinking) {
-        const int lm_batch_size = std::clamp(request.lm_batch_size, 1, std::min(request.batch_size, impl_->options.max_batch));
+        ACESTEP_PROFILE_SCOPE("engine.generate.language_model");
+        const int lm_batch_size = std::clamp(
+            request.lm_batch_size, 1, std::min(request.batch_size, impl_->options.max_batch));
         std::vector<AceRequest> lm_requests(static_cast<size_t>(lm_batch_size), base_request);
         int lm_mode = LM_MODE_GENERATE;
         if (request.lm_mode == LM_MODE_NAME_INSPIRE) {
@@ -413,34 +409,46 @@ std::expected<GenerationResult, std::string> Engine::generate(
     const int source_length = static_cast<int>(source_audio.interleaved_stereo.size() / 2);
     const int reference_length = static_cast<int>(reference_audio.interleaved_stereo.size() / 2);
 
-    AceSynthJob* job = ace_synth_job_run_dit(
-        impl_->synth, requests.data(), source, source_length, nullptr, 0,
-        reference, reference_length, nullptr, 0, request.batch_size,
-        cancel ? cancelled : nullptr, &cancel);
+    AceSynthJob* job = nullptr;
+    {
+        ACESTEP_PROFILE_SCOPE("engine.generate.diffusion");
+        job = ace_synth_job_run_dit(
+            impl_->synth, requests.data(), source, source_length, nullptr, 0,
+            reference, reference_length, nullptr, 0, request.batch_size,
+            cancel ? cancelled : nullptr, &cancel);
+    }
     if (!job) {
         return std::unexpected("ACE-Step diffusion generation failed or was cancelled");
     }
 
     std::vector<AceAudio> audio(static_cast<size_t>(request.batch_size));
-    if (ace_synth_job_run_vae(impl_->synth, job, audio.data(),
-                              cancel ? cancelled : nullptr, &cancel) != 0) {
+    int vae_result = 0;
+    {
+        ACESTEP_PROFILE_SCOPE("engine.generate.vae_decode");
+        vae_result = ace_synth_job_run_vae(impl_->synth, job, audio.data(),
+                                           cancel ? cancelled : nullptr, &cancel);
+    }
+    if (vae_result != 0) {
         ace_synth_job_free(job);
         return std::unexpected("ACE-Step VAE decoding failed or was cancelled");
     }
 
     GenerationResult result;
     result.audios.reserve(audio.size());
-    for (size_t index = 0; index < audio.size(); ++index) {
-        apply_audio_postprocessing(request, &audio[index]);
-        GeneratedAudio output;
-        output.sample_rate = audio[index].sample_rate;
-        output.seed = static_cast<int>(requests[index].seed);
-        output.lyrics = requests[index].lyrics;
-        output.audio_codes = requests[index].audio_codes;
-        output.planar_stereo.assign(audio[index].samples,
-                                    audio[index].samples + audio[index].n_samples * 2);
-        result.audios.push_back(std::move(output));
-        ace_audio_free(&audio[index]);
+    {
+        ACESTEP_PROFILE_SCOPE("engine.generate.output_postprocessing");
+        for (size_t index = 0; index < audio.size(); ++index) {
+            apply_audio_postprocessing(request, &audio[index]);
+            GeneratedAudio output;
+            output.sample_rate = audio[index].sample_rate;
+            output.seed = static_cast<int>(requests[index].seed);
+            output.lyrics = requests[index].lyrics;
+            output.audio_codes = requests[index].audio_codes;
+            output.planar_stereo.assign(audio[index].samples,
+                                        audio[index].samples + audio[index].n_samples * 2);
+            result.audios.push_back(std::move(output));
+            ace_audio_free(&audio[index]);
+        }
     }
     ace_synth_job_free(job);
     return result;
@@ -448,9 +456,7 @@ std::expected<GenerationResult, std::string> Engine::generate(
 
 std::expected<UnderstandingResult, std::string> Engine::understand(
     const AudioBuffer& audio, CancelCallback cancel) {
-#if ACESTEP_ENABLE_PROFILING
-    ProfileScope profile("engine.understand");
-#endif
+    ACESTEP_PROFILE_SCOPE("engine.understand");
     if (!impl_->loaded) {
         auto loaded = load();
         if (!loaded) {

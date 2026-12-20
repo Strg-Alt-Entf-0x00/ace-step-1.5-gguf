@@ -319,23 +319,58 @@ licenses and terms published by their original repositories.
 
 ## Benchmarks
 
-The repeatable inference benchmark runs fresh processes, records each validated
-run, and summarizes median and range. It requires a built example and explicit
-local model inputs; it does not fetch models or comparison implementations:
+The optional native benchmark measures this project's engine. It is disabled
+by default and excluded from normal builds and install packages. Configure with
+the same backend as the build being measured:
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File .\benchmarks\run_inference.ps1 `
-  -Example "path\to\acestep_generate_example.exe" `
-  -ModelDirectory "path\to\models" `
-  -Backend CUDA `
-  -Repeats 5
+$buildDirectory = Join-Path $env:TEMP "ace-step-benchmark-build"
+cmake -S . -B $buildDirectory -DACESTEP_BUILD_BENCHMARKS=ON -DACESTEP_USE_CUDA=ON
+cmake --build $buildDirectory --target acestep-benchmark --config Release
 ```
 
-See the [benchmark guide](benchmarks/README.md) for measurement scope and
-requirements. Conversion timings are not published as release-performance
-claims.
+For detailed stage attribution, configure a separate profiling build:
 
-## Inference benchmark
+```powershell
+$profileBuildDirectory = Join-Path $env:TEMP "ace-step-benchmark-profile-build"
+cmake -S . -B $profileBuildDirectory `
+  -DACESTEP_BUILD_BENCHMARKS=ON `
+  -DACESTEP_USE_CUDA=ON `
+  -DACESTEP_ENABLE_PROFILING=ON
+cmake --build $profileBuildDirectory --target acestep-benchmark --config Release
+```
+
+Run with the four files from one model set:
+
+```powershell
+.\benchmarks\run_native.ps1 `
+  -BenchmarkExe "$buildDirectory\benchmarks\Release\acestep-benchmark.exe" `
+  -LmModel "<path-to-language-model.gguf>" `
+  -TextEncoderModel "<path-to-text-encoder-model.gguf>" `
+  -DitModel "<path-to-diffusion-model.gguf>" `
+  -VaeModel "<path-to-vae-model.gguf>"
+```
+
+The runner initializes the engine, performs warmups, then reports repeated
+generation times. Model components are loaded lazily, so their first-load
+measurements normally occur during warmup; initialization and warmup are
+reported separately. The profiling build adds structured per-run events for text and condition
+encoders, context preparation, individual DiT denoising steps, VAE decoding,
+postprocessing, and lazy model loads. LM prefill/decode timings appear when the
+request enables LM thinking. Events identify whether they occurred during
+initialization, warmup, or a measured run. They use monotonic host wall time;
+nested stage durations are inclusive and overlap, so do not sum them.
+Profiling is off by default and adds instrumentation overhead; use an
+unprofiled build for clean latency comparisons and a profiled build to locate
+bottlenecks.
+
+The runner keeps models resident and does not encode or save audio. Reports
+include raw profile events, model/request/executable SHA-256 hashes, and
+machine details, and are written to a local ignored report directory. Align
+backend, model files, request, and build settings before comparing measurements.
+
+
+## Historical inference benchmark (2026-12-16)
 
 On 2026-12-16, five fresh-process CUDA text-to-music runs per backend were
 measured against the pinned official

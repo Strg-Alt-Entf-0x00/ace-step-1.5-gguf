@@ -9,6 +9,7 @@
 #include "dit-sampler.h"
 #include "philox.h"
 #include "pipeline-synth-impl.h"
+#include "profile.h"
 #include "task-types.h"
 #include "vae-enc.h"
 
@@ -124,6 +125,7 @@ int ops_encode_src(const AceSynth * ctx,
                    const float *    src_latents,
                    int              src_T_latent,
                    SynthState &     s) {
+    ACESTEP_PROFILE_SCOPE("synth.source_audio_encoder");
     // Cover mode: ingest source either as pre-encoded latents (zero VAE work)
     // or by acquiring the VAE encoder and running it on src_audio. When both
     // are provided latents win: they were either produced by a previous run
@@ -169,6 +171,7 @@ int ops_encode_src(const AceSynth * ctx,
 }
 
 void ops_fsq_roundtrip(const AceSynth * ctx, SynthState & s) {
+    ACESTEP_PROFILE_SCOPE("synth.fsq_roundtrip");
     // FSQ roundtrip for cover: tokenize (25Hz->5Hz) + detokenize (5Hz->25Hz).
     // The lossy 5:1 temporal compression destroys micro-timings, ornaments and
     // transients. The DiT receives degraded latents and diverges from the source,
@@ -229,6 +232,7 @@ void ops_fsq_roundtrip(const AceSynth * ctx, SynthState & s) {
 }
 
 int ops_resolve_params(const AceSynth * ctx, const AceRequest * reqs, int batch_n, SynthState & s) {
+    ACESTEP_PROFILE_SCOPE("synth.parameter_resolution");
     // Extract shared params from first request
     s.duration = s.rr.duration > 0 ? s.rr.duration : 30.0f;
 
@@ -303,6 +307,7 @@ int ops_resolve_params(const AceSynth * ctx, const AceRequest * reqs, int batch_
 }
 
 void ops_build_schedule(SynthState & s) {
+    ACESTEP_PROFILE_SCOPE("synth.schedule_build");
     // Custom timesteps override: CSV floats like
     // "0.97,0.76,0.615,0.5,0.395,0.28,0.18,0.085,0". Last value is the x0
     // endpoint handled implicitly by the sampler, so we drop it and take
@@ -326,6 +331,7 @@ void ops_build_schedule(SynthState & s) {
 }
 
 int ops_resolve_T(const AceSynth * ctx, SynthState & s) {
+    ACESTEP_PROFILE_SCOPE("synth.duration_resolution");
     // s.T = number of 25Hz latent frames for DiT
     // Source tasks: from source audio. Codes: from code count. Else: from s.duration.
     if (s.use_source_context && s.have_cover) {
@@ -364,6 +370,7 @@ void ops_encode_timbre(const AceSynth * ctx,
                        const float *    ref_latents,
                        int              ref_T_latent,
                        SynthState &     s) {
+    ACESTEP_PROFILE_SCOPE("synth.timbre_encoder");
     // Timbre features from ref_audio or ref_latents (independent of src).
     // Two paths converge into s.timbre_feats: pre-encoded latents skip the
     // VAE encoder entirely, raw audio takes the encoder path. Latents win
@@ -446,6 +453,7 @@ static void build_prompt_strings(const AceRequest &  rb,
 }
 
 int ops_encode_text(const AceSynth * ctx, const AceRequest * reqs, int batch_n, SynthState & s) {
+    ACESTEP_PROFILE_SCOPE("synth.encode_text");
     // Per-batch text encoding in two GPU phases to keep EVICT_STRICT at one
     // module resident at a time:
     //   Phase A: acquire text_enc, run all qwen3 forwards (main and optional
@@ -473,6 +481,7 @@ int ops_encode_text(const AceSynth * ctx, const AceRequest * reqs, int batch_n, 
 
     // Phase A: text encoder.
     {
+        ACESTEP_PROFILE_SCOPE("synth.text_encoder");
         Qwen3GGML * te = store_require_text_enc(ctx->store, ctx->text_enc_key);
         if (!te) {
             fprintf(stderr, "[Encode-Text] FATAL: store_require_text_enc failed\n");
@@ -535,6 +544,7 @@ int ops_encode_text(const AceSynth * ctx, const AceRequest * reqs, int batch_n, 
     s.per_enc_nc.resize(batch_n);
     s.per_enc_S_nc.assign(batch_n, 0);
     {
+        ACESTEP_PROFILE_SCOPE("synth.condition_encoder");
         CondGGML * ce = store_require_cond_enc(ctx->store, ctx->cond_enc_key);
         if (!ce) {
             fprintf(stderr, "[Encode-Text] FATAL: store_require_cond_enc failed\n");
@@ -619,6 +629,7 @@ int ops_encode_text(const AceSynth * ctx, const AceRequest * reqs, int batch_n, 
 }
 
 int ops_build_context(const AceSynth * ctx, const AceRequest * reqs, int batch_n, SynthState & s) {
+    ACESTEP_PROFILE_SCOPE("synth.context_prepare");
     // Build s.context: [batch_n, s.T, s.ctx_ch] = src_latents[64] + chunk_mask[64]
     // Cover/Lego/Repaint: shared s.context replicated (s.cover_latents from src_audio).
     // Passthrough: per-batch detokenized FSQ codes + silence padding, mask = 1.0.
@@ -753,6 +764,7 @@ int ops_build_context(const AceSynth * ctx, const AceRequest * reqs, int batch_n
 }
 
 void ops_build_context_silence(const AceSynth * ctx, int batch_n, SynthState & s) {
+    ACESTEP_PROFILE_SCOPE("synth.cover_context_prepare");
     // Cover mode: build silence s.context for audio_cover_strength switching
     // When step >= s.cover_steps, DiT switches from cover s.context to silence s.context
     // Repaint/lego_region: mask handles region; s.context switch never applies
@@ -784,6 +796,7 @@ void ops_build_context_silence(const AceSynth * ctx, int batch_n, SynthState & s
 }
 
 void ops_init_noise(const AceSynth * ctx, const AceRequest * reqs, int batch_n, SynthState & s) {
+    ACESTEP_PROFILE_SCOPE("synth.noise_prepare");
     // Generate N s.noise samples (Philox4x32-10, matches torch.randn on CUDA with bf16).
     // Each batch item uses its own seed from the request.
     s.noise.resize(batch_n * s.Oc * s.T);
@@ -870,6 +883,7 @@ void ops_init_noise(const AceSynth * ctx, const AceRequest * reqs, int batch_n, 
 }
 
 int ops_dit_generate(const AceSynth * ctx, int batch_n, SynthState & s, bool (*cancel)(void *), void * cancel_data) {
+    ACESTEP_PROFILE_SCOPE("synth.dit_generate");
     DiTGGML * dit = store_require_dit(ctx->store, ctx->dit_key);
     if (!dit) {
         fprintf(stderr, "[DiT-Generate] FATAL: store_require_dit failed\n");
@@ -923,6 +937,7 @@ int ops_vae_decode(const AceSynth * ctx,
                    SynthState &     s,
                    bool (*cancel)(void *),
                    void * cancel_data) {
+    ACESTEP_PROFILE_SCOPE("synth.vae_decode");
     VAEGGML * vae = store_require_vae_dec(ctx->store, ctx->vae_dec_key);
     if (!vae) {
         fprintf(stderr, "[VAE-Decode] FATAL: store_require_vae_dec failed\n");

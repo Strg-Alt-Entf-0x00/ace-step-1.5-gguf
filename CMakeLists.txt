@@ -18,6 +18,7 @@ add_compile_definitions(GGML_MAX_NAME=128)
 
 option(ACESTEP_BUILD_TESTS "Build ACE-Step library tests" OFF)
 option(ACESTEP_BUILD_EXAMPLES "Build ACE-Step library examples" OFF)
+option(ACESTEP_BUILD_BENCHMARKS "Build opt-in ACE-Step benchmark tools" OFF)
 option(ACESTEP_BUILD_MODEL_TOOLS "Build native GGUF model tools" ON)
 option(ACESTEP_BUILD_SHARED "Build a shared library" OFF)
 option(ACESTEP_USE_CUDA "Enable CUDA support in GGML" OFF)
@@ -206,6 +207,10 @@ endif()
 if(ACESTEP_BUILD_TESTS)
     enable_testing()
     add_subdirectory(tests)
+endif()
+
+if(ACESTEP_BUILD_BENCHMARKS)
+    add_subdirectory(benchmarks)
 endif()
 
 if(ACESTEP_ENABLE_INSTALL)

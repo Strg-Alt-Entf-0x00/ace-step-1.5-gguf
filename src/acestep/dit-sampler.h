@@ -8,6 +8,7 @@
 #include "dit-graph.h"
 #include "dit.h"
 #include "dwt-haar.h"
+#include "profile.h"
 #include "solvers/solver-registry.h"
 
 #include <cmath>
@@ -493,6 +494,11 @@ static int dit_ggml_generate(DiTGGML *           model,
             ggml_free(ctx);
             return -1;
         }
+#if defined(ACESTEP_ENABLE_PROFILING) && ACESTEP_ENABLE_PROFILING
+        char profile_operation[64];
+        snprintf(profile_operation, sizeof(profile_operation), "dit.denoising_step.%d", step + 1);
+        acestep::detail::ProfileScope step_profile(profile_operation);
+#endif
         float t_curr = schedule[step];
 
         // Cover mode: at cover_steps, swap context to silence and enc_hidden to text2music
