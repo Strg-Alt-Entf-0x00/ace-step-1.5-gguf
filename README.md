@@ -40,6 +40,7 @@ archival on 2027-03-01. Check its repository for current status.
 
 - CMake 3.21 or newer
 - A C++23 compiler
+- GGML v1.3.0, the latest stable release checked on 2026-12-20
 - Python 3.10 or newer for the optional model tools
 - Optional CUDA or Vulkan SDKs for accelerated builds
 - ACE-Step GGUF model files for inference
