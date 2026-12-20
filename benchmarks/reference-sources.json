@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "sources": [
+    {
+      "name": "Official ACE-Step 1.5 Python",
+      "directory": "official-python",
+      "repository": "https://github.com/ACE-Step/ACE-Step-1.5.git",
+      "branch": "main",
+      "commit": "2e59c9d00d62c86ddb3d3b779203a20663f001f7",
+      "submodules": false
+    },
+    {
+      "name": "acestep.cpp upstream",
+      "directory": "acestep-cpp",
+      "repository": "https://github.com/ServeurpersoCom/acestep.cpp.git",
+      "branch": "master",
+      "commit": "dea01b490beb0a58dfd6d4b8d37bfb8392236176",
+      "submodules": true
+    }
+  ]
+}

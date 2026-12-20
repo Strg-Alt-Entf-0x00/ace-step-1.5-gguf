@@ -369,6 +369,19 @@ include raw profile events, model/request/executable SHA-256 hashes, and
 machine details, and are written to a local ignored report directory. Align
 backend, model files, request, and build settings before comparing measurements.
 
+Reference source checkouts are fetched only on explicit request and stay in a
+local ignored cache; they are not fetched during normal configure or build:
+
+```powershell
+.\benchmarks\fetch_reference_sources.ps1
+```
+
+The pinned revisions are official ACE-Step Python
+`2e59c9d00d62c86ddb3d3b779203a20663f001f7` and `acestep.cpp`
+`dea01b490beb0a58dfd6d4b8d37bfb8392236176`. Fetching only checks out source:
+the current harness does not run either reference or produce a three-way
+comparison. No new comparison values are claimed. Conversion timings are not
+published as release-performance claims.
 
 ## Historical inference benchmark (2026-12-16)
 
