@@ -27,7 +27,11 @@ introduced are reconstructed from the available Git history.
 
 - Removed the legacy Python model converter and its CI/tests after native
   C++ conversion, quantization, model, and stack matrix validation.
+- Added a staged native 14-component/5-profile conversion matrix and a
+  lite/recommended/studio/xl-studio CPU/CUDA benchmark matrix.
 - Added Zlib-backed native `silence_latent.pt` conversion support.
+- Added the native benchmark target to the CPU and CUDA build profiles and
+  documented a fresh 2026-12-21 clean-build benchmark verification.
 - Exposed CUDA graph capture as a first-class CMake option and enabled it by
   default for CUDA builds.
 - Updated the GGML dependency pin from v1.2.0 to the official v1.3.0 release.

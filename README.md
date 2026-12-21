@@ -360,6 +360,42 @@ the current harness does not run either reference or produce a three-way
 comparison. No new comparison values are claimed. Conversion timings are not
 published as release-performance claims.
 
+## Fresh clean-build verification (2026-12-21)
+
+The project was rebuilt from clean CPU and CUDA build directories at commit
+`6fce76b` using GGML 1.3.0. Each native benchmark used one warmup and three
+measured runs, Q8_0 model components, and the same request seed
+(`20250417`). Results are repeatability measurements on this host, not
+cross-host or audio-quality claims.
+
+| Request | Backend | Median | Range | Warmup |
+| --- | --- | ---: | ---: | ---: |
+| Turbo, 10 s | CPU | 10.394 s | 10.329–10.480 s | 19.241 s |
+| Turbo, 10 s | CUDA | 0.527 s | 0.526–0.528 s | 2.486 s |
+| Turbo Thinking, 30 s | CPU | 46.660 s | 45.361–47.124 s | 47.489 s |
+| Turbo Thinking, 30 s | CUDA | 6.091 s | 6.090–6.159 s | 7.598 s |
+
+The CUDA build used `GGML_CUDA_GRAPHS=ON`. Both backend builds passed 10/10
+unit tests plus the installed-package consumer test. The generated 29.6-second
+PCM output for the CUDA 30-second Thinking case was finite and unclipped,
+with `0` non-finite samples and `0` clipped samples.
+
+### Test conditions
+
+- Windows 11 Pro
+- CPU: AMD Ryzen 7 9800X3D
+- GPU: NVIDIA GeForce RTX 3060, 12 GiB
+- CUDA Toolkit: 13.3
+- GGML: 1.3.0
+- Compiler: MSVC 19.50.35722.0
+- Flash attention: enabled
+- Residency: `keep-loaded` for 10-second cases and `strict` for 30-second cases
+- Native reports:
+  [CPU 10 s](.data/benchmarks/native/20261221T122913287Z.json),
+  [CUDA 10 s](.data/benchmarks/native/20261221T123014446Z.json),
+  [CUDA 30 s](.data/benchmarks/native/20261221T123030655Z.json),
+  [CPU 30 s](.data/benchmarks/native/20261221T123105683Z.json)
+
 ### Final model-stack and conversion matrix (2026-12-21)
 
 The native C++ converter validated 67 BF16/Q8_0/Q4_K/Q5_K/Q6_K artifacts across
@@ -368,6 +404,44 @@ marked not applicable because the VAE has no eligible block-quantization
 matrix tensors. The staged validation report contains SHA-256 hashes and
 reported artifact sizes:
 [Model conversion matrix](.archive/2026-12-21-final-validation/model-matrix.json).
+
+Native CPU and CUDA 10-second and 30-second Thinking benchmarks also completed
+for lite, recommended, studio, and xl-studio stacks. These are measured
+generation times, not subjective audio-quality judgments.
+
+| Stack | CPU 10 s median | CPU 30 s median | CUDA 10 s median | CUDA 30 s median |
+| --- | ---: | ---: | ---: | ---: |
+| lite | 8.150 s | 37.426 s | 0.532 s | 5.567 s |
+| recommended | 10.304 s | 52.955 s | 0.525 s | 7.558 s |
+| studio | 15.985 s | 65.295 s | 0.671 s | 10.957 s |
+| xl-studio | 32.246 s | 95.341 s | 1.063 s | 15.532 s |
+
+The 16 measured outputs reported zero clipped samples and zero non-finite
+samples in their benchmark audio metrics. The matrix used the native
+GGML-backed tools; no Python converter is part of the final build or workflow.
+
+### Comparison with earlier project measurements
+
+Earlier project measurements are useful for trend tracking but are not direct
+like-for-like comparisons. In particular, model size, quantization, request
+type, GGML version, and CUDA graph settings changed between runs.
+
+- On 2026-12-17, a fresh-process CUDA 30-second all-BF16 E2E stack without
+  CUDA graphs measured 10.031 s median. The fresh 2026-12-21 CUDA 30-second
+  Thinking run with 0.6B LM Q8_0, Turbo DiT Q8_0, Qwen Q8_0, VAE Q8_0, and
+  CUDA graphs measured 6.091 s median. This is a 39.3% lower median, but the
+  stack and benchmark method differ.
+- On 2026-12-16, a CUDA native compatibility run with 0.6B LM Q8_0 and a
+  30-second request measured 9.883 s under GGML v1.2.0. The fresh 30-second
+  Thinking run is 38.4% lower, but it is a different request and used the
+  newer graphs/static-graph build.
+- The older CUDA 1.7B LM native run measured 19.375 s and the 4B LM run
+  measured 20.009 s. These demonstrate that larger LM stacks can dominate the
+  pipeline, while the 0.6B fresh result is only the first repeated benchmark
+  for that specific modern build/request.
+- The CUDA/Python comparison remains a 30-second BF16 Python stack at
+  63.466 s median versus 32.279 s median C++ on 2026-12-16. That result is
+  not directly comparable to today's native Q8_0 benchmark stack.
 
 ## Historical inference benchmark (2026-12-16)
 
