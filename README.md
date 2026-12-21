@@ -390,24 +390,21 @@ with `0` non-finite samples and `0` clipped samples.
 - Compiler: MSVC 19.50.35722.0
 - Flash attention: enabled
 - Residency: `keep-loaded` for 10-second cases and `strict` for 30-second cases
-- Native reports:
-  [CPU 10 s](.data/benchmarks/native/20261221T122913287Z.json),
-  [CUDA 10 s](.data/benchmarks/native/20261221T123014446Z.json),
-  [CUDA 30 s](.data/benchmarks/native/20261221T123030655Z.json),
-  [CPU 30 s](.data/benchmarks/native/20261221T123105683Z.json)
 
 ### Final model-stack and conversion matrix (2026-12-21)
 
 The native C++ converter validated 67 BF16/Q8_0/Q4_K/Q5_K/Q6_K artifacts across
 all 14 supported runtime components. Three VAE K-quant combinations were
 marked not applicable because the VAE has no eligible block-quantization
-matrix tensors. The staged validation report contains SHA-256 hashes and
-reported artifact sizes:
-[Model conversion matrix](.archive/2026-12-21-final-validation/model-matrix.json).
+matrix tensors. The validation recorded SHA-256 hashes and artifact sizes.
+Machine-local reports are intentionally not linked from this public README.
 
 Native CPU and CUDA 10-second and 30-second Thinking benchmarks also completed
 for lite, recommended, studio, and xl-studio stacks. These are measured
 generation times, not subjective audio-quality judgments.
+
+To reproduce the stack benchmarks on a Windows machine with the models
+installed locally, run [`benchmarks/run_model_stack_matrix.ps1`](benchmarks/run_model_stack_matrix.ps1).
 
 | Stack | CPU 10 s median | CPU 30 s median | CUDA 10 s median | CUDA 30 s median |
 | --- | ---: | ---: | ---: | ---: |
