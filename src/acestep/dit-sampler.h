@@ -10,6 +10,7 @@
 #include "dwt-haar.h"
 #include "profile.h"
 #include "solvers/solver-registry.h"
+#include "static-graph.h"
 
 #include <cmath>
 #include <cstdio>
@@ -192,6 +193,35 @@ static int dit_ggml_generate(DiTGGML *           model,
     fprintf(stderr, "[DiT] Batch N=%d, T=%d, S=%d, enc_S=%d%s\n", N, T, S, enc_S,
             batch_cfg ? ", CFG batched 2N" : (do_cfg ? ", CFG 2-pass" : ""));
 
+    // Omit padding-only masks when all batch items have full length (avoids allocating
+    // and scanning all-zero F16 masks in 12 full-attention and 24 cross-attention layers).
+    bool need_sa_mask_pad = false;
+    if (real_S) {
+        for (int b = 0; b < N; ++b) {
+            if (real_S[b] < S) {
+                need_sa_mask_pad = true;
+                break;
+            }
+        }
+    }
+    bool need_ca_mask = false;
+    if (real_enc_S) {
+        for (int b = 0; b < N; ++b) {
+            if (real_enc_S[b] < enc_S) {
+                need_ca_mask = true;
+                break;
+            }
+        }
+    }
+    if (!need_ca_mask && enc_switch && real_enc_S_switch) {
+        for (int b = 0; b < N; ++b) {
+            if (real_enc_S_switch[b] < enc_S) {
+                need_ca_mask = true;
+                break;
+            }
+        }
+    }
+
     // Graph context (generous fixed allocation, shapes are constant across steps)
     size_t               ctx_size = ggml_tensor_overhead() * 8192 + ggml_graph_overhead_custom(8192, false);
     std::vector<uint8_t> ctx_buf(ctx_size);
@@ -205,114 +235,127 @@ static int dit_ggml_generate(DiTGGML *           model,
 
     struct ggml_tensor * t_input  = NULL;
     struct ggml_tensor * t_output = NULL;
-    struct ggml_cgraph * gf       = dit_ggml_build_graph(model, ctx, T, enc_S, N_graph, &t_input, &t_output);
+    struct ggml_cgraph * gf       = NULL;
+    StaticGraph          dit_graph = {};
 
-    fprintf(stderr, "[DiT] Graph: %d nodes\n", ggml_graph_n_nodes(gf));
+    {
+        ACESTEP_PROFILE_SCOPE("dit.graph_build_alloc");
+        gf = dit_ggml_build_graph(model, ctx, T, enc_S, N_graph, &t_input, &t_output, need_sa_mask_pad, need_ca_mask);
+
+        fprintf(stderr, "[DiT] Graph: %d nodes (sa_pad_mask=%s, ca_mask=%s)\n", ggml_graph_n_nodes(gf),
+                need_sa_mask_pad ? "on" : "elided", need_ca_mask ? "on" : "elided");
+
+        if (static_graph_backend_supports(model->backend, gf)) {
+            if (!static_graph_alloc(&dit_graph, model->backend, model->sched, gf)) {
+                fprintf(stderr, "[DiT] FATAL: failed to allocate static graph\n");
+                ggml_free(ctx);
+                return -1;
+            }
+        } else {
+            // Fallback to multi-backend scheduler: reset FIRST, force inputs to GPU
+            // (prevents CPU aliasing), THEN alloc.
+            ggml_backend_sched_reset(model->sched);
+            if (model->backend != model->cpu_backend) {
+                const char * input_names[] = { "enc_hidden", "input_latents", "t",           "t_r",
+                                               "positions",  "sa_mask_sw",    "sa_mask_pad", "ca_mask" };
+                for (const char * iname : input_names) {
+                    struct ggml_tensor * t = ggml_graph_get_tensor(gf, iname);
+                    if (t) {
+                        ggml_backend_sched_set_tensor_backend(model->sched, t, model->backend);
+                    }
+                }
+            }
+            if (!ggml_backend_sched_alloc_graph(model->sched, gf)) {
+                fprintf(stderr, "[DiT] FATAL: failed to allocate graph\n");
+                ggml_free(ctx);
+                return -1;
+            }
+            dit_graph.sched_allocated = true;
+        }
+    }
 
     struct ggml_tensor * t_enc = ggml_graph_get_tensor(gf, "enc_hidden");
     int                  H_enc = (int) t_enc->ne[0];  // encoder hidden size (from condition_embedder)
-
-    // Allocate compute buffers.
-    // Critical: reset FIRST (clears old state), THEN force inputs to GPU, THEN alloc.
-    // Without GPU forcing, inputs default to CPU where the scheduler aliases their
-    // buffers with intermediates. enc_hidden is read at every cross-attn layer (24x),
-    // so CPU aliasing corrupts it mid-graph. With N>1 the larger buffers trigger
-    // more aggressive aliasing, causing batch sample 1+ to produce noise.
-    ggml_backend_sched_reset(model->sched);
-    if (model->backend != model->cpu_backend) {
-        const char * input_names[] = { "enc_hidden", "input_latents", "t",           "t_r",
-                                       "positions",  "sa_mask_sw",    "sa_mask_pad", "ca_mask" };
-        for (const char * iname : input_names) {
-            struct ggml_tensor * t = ggml_graph_get_tensor(gf, iname);
-            if (t) {
-                ggml_backend_sched_set_tensor_backend(model->sched, t, model->backend);
-            }
-        }
-    }
-    if (!ggml_backend_sched_alloc_graph(model->sched, gf)) {
-        fprintf(stderr, "[DiT] FATAL: failed to allocate graph\n");
-        ggml_free(ctx);
-        return -1;
-    }
-
-    // Encoder hidden states: re-uploaded per step (scheduler clobbers input buffers).
-    // When CFG batched, slots [0,N) hold real encoder states, [N,2N) hold null.
-    // t_enc was declared above for backend forcing
 
     // t_r is set per-step in the loop (= t_curr, same as Python reference)
     struct ggml_tensor * t_tr = ggml_graph_get_tensor(gf, "t_r");
 
     // Positions: [0, 1, ..., S-1] repeated N_graph times for batch rope indexing
     struct ggml_tensor * t_pos = ggml_graph_get_tensor(gf, "positions");
-    std::vector<int32_t> pos_data(S * N_graph);
+    std::vector<int32_t> pos_data((size_t) S * N_graph);
     for (int b = 0; b < N_graph; b++) {
         for (int i = 0; i < S; i++) {
-            pos_data[b * S + i] = i;
+            pos_data[(size_t) b * S + i] = i;
         }
     }
-    ggml_backend_tensor_set(t_pos, pos_data.data(), 0, S * N_graph * sizeof(int32_t));
+    ggml_backend_tensor_set(t_pos, pos_data.data(), 0, pos_data.size() * sizeof(int32_t));
 
     // Self-attention masks: per-batch, combines sliding window and padding.
-    // GGML flash_attn_ext mask layout: [ne0=KV_len, ne1=Q_len, 1, N_graph]
-    // Linear element offset: ki + qi*ne0 + b*ne0*ne1
-    //   sa_mask_sw  [S, S, 1, N_graph]: layer_type=0 (sliding window + padding)
-    //   sa_mask_pad [S, S, 1, N_graph]: layer_type=1 (full attention, padding only)
-    // When real_S is NULL, all positions are real (mask is all 0.0).
     struct ggml_tensor * t_sa_mask_sw  = ggml_graph_get_tensor(gf, "sa_mask_sw");
-    struct ggml_tensor * t_sa_mask_pad = ggml_graph_get_tensor(gf, "sa_mask_pad");
+    struct ggml_tensor * t_sa_mask_pad = need_sa_mask_pad ? ggml_graph_get_tensor(gf, "sa_mask_pad") : NULL;
 
     int                   win = c.sliding_window;
-    std::vector<uint16_t> sa_sw_data(S * S * N_graph);
-    std::vector<uint16_t> sa_pad_data(S * S * N_graph);
+    std::vector<uint16_t> sa_sw_data((size_t) S * S * N_graph);
+    std::vector<uint16_t> sa_pad_data;
+    if (need_sa_mask_pad) {
+        sa_pad_data.resize((size_t) S * S * N_graph);
+    }
 
     // Fill masks for real samples, then duplicate for uncond slots
     for (int b = 0; b < N; b++) {
         int rs = real_S ? real_S[b] : S;  // real sequence length for this batch element
         for (int qi = 0; qi < S; qi++) {
             for (int ki = 0; ki < S; ki++) {
-                bool real_pos = (qi < rs) && (ki < rs);
-                int  dist     = (qi > ki) ? (qi - ki) : (ki - qi);
-                bool in_win   = (win <= 0) || (S <= win) || (dist <= win);
-
-                // offset = ki + qi*S + b*S*S  (ne0=S indexed by ki, ne1=S indexed by qi)
-                int off = b * S * S + qi * S + ki;
+                bool   real_pos = (qi < rs) && (ki < rs);
+                int    dist     = (qi > ki) ? (qi - ki) : (ki - qi);
+                bool   in_win   = (win <= 0) || (S <= win) || (dist <= win);
+                size_t off      = (size_t) b * S * S + (size_t) qi * S + ki;
 
                 float sw_val    = (real_pos && in_win) ? 0.0f : -INFINITY;
                 sa_sw_data[off] = ggml_fp32_to_fp16(sw_val);
 
-                float pad_val    = real_pos ? 0.0f : -INFINITY;
-                sa_pad_data[off] = ggml_fp32_to_fp16(pad_val);
+                if (need_sa_mask_pad) {
+                    float pad_val    = real_pos ? 0.0f : -INFINITY;
+                    sa_pad_data[off] = ggml_fp32_to_fp16(pad_val);
+                }
             }
         }
         if (batch_cfg) {
-            memcpy(&sa_sw_data[(N + b) * S * S], &sa_sw_data[b * S * S], S * S * sizeof(uint16_t));
-            memcpy(&sa_pad_data[(N + b) * S * S], &sa_pad_data[b * S * S], S * S * sizeof(uint16_t));
-        }
-    }
-    ggml_backend_tensor_set(t_sa_mask_sw, sa_sw_data.data(), 0, S * S * N_graph * sizeof(uint16_t));
-    ggml_backend_tensor_set(t_sa_mask_pad, sa_pad_data.data(), 0, S * S * N_graph * sizeof(uint16_t));
-
-    // Cross-attention mask: per-batch encoder padding.
-    // [ne0=enc_S (KV), ne1=S (Q), 1, N_graph] blocks padding in enc_hidden.
-    // Value depends only on ki (encoder position), independent of qi.
-    // Linear offset for element (ki, qi, 0, b) = ki + qi*enc_S + b*enc_S*S
-    struct ggml_tensor *  t_ca_mask = ggml_graph_get_tensor(gf, "ca_mask");
-    std::vector<uint16_t> ca_data(enc_S * S * N_graph);
-
-    for (int b = 0; b < N; b++) {
-        int re = real_enc_S ? real_enc_S[b] : enc_S;
-        for (int qi = 0; qi < S; qi++) {
-            for (int ki = 0; ki < enc_S; ki++) {
-                // offset = ki + qi*enc_S + b*enc_S*S  (ne0=enc_S indexed by ki)
-                float v                                  = (ki < re) ? 0.0f : -INFINITY;
-                ca_data[b * enc_S * S + qi * enc_S + ki] = ggml_fp32_to_fp16(v);
+            memcpy(&sa_sw_data[(size_t) (N + b) * S * S], &sa_sw_data[(size_t) b * S * S],
+                   (size_t) S * S * sizeof(uint16_t));
+            if (need_sa_mask_pad) {
+                memcpy(&sa_pad_data[(size_t) (N + b) * S * S], &sa_pad_data[(size_t) b * S * S],
+                       (size_t) S * S * sizeof(uint16_t));
             }
         }
-        if (batch_cfg) {
-            memcpy(&ca_data[(N + b) * enc_S * S], &ca_data[b * enc_S * S], enc_S * S * sizeof(uint16_t));
-        }
     }
-    ggml_backend_tensor_set(t_ca_mask, ca_data.data(), 0, enc_S * S * N_graph * sizeof(uint16_t));
+    if (t_sa_mask_sw) {
+        ggml_backend_tensor_set(t_sa_mask_sw, sa_sw_data.data(), 0, sa_sw_data.size() * sizeof(uint16_t));
+    }
+    if (t_sa_mask_pad) {
+        ggml_backend_tensor_set(t_sa_mask_pad, sa_pad_data.data(), 0, sa_pad_data.size() * sizeof(uint16_t));
+    }
+
+    // Cross-attention mask: per-batch encoder padding (omitted when unpadded).
+    struct ggml_tensor *  t_ca_mask = need_ca_mask ? ggml_graph_get_tensor(gf, "ca_mask") : NULL;
+    std::vector<uint16_t> ca_data;
+    if (need_ca_mask) {
+        ca_data.resize((size_t) enc_S * S * N_graph);
+        for (int b = 0; b < N; b++) {
+            int re = real_enc_S ? real_enc_S[b] : enc_S;
+            for (int qi = 0; qi < S; qi++) {
+                for (int ki = 0; ki < enc_S; ki++) {
+                    float v                                                   = (ki < re) ? 0.0f : -INFINITY;
+                    ca_data[(size_t) b * enc_S * S + (size_t) qi * enc_S + ki] = ggml_fp32_to_fp16(v);
+                }
+            }
+            if (batch_cfg) {
+                memcpy(&ca_data[(size_t) (N + b) * enc_S * S], &ca_data[(size_t) b * enc_S * S],
+                       (size_t) enc_S * S * sizeof(uint16_t));
+            }
+        }
+        ggml_backend_tensor_set(t_ca_mask, ca_data.data(), 0, ca_data.size() * sizeof(uint16_t));
+    }
 
     // CFG: prepare null encoder states and APG buffers
     std::vector<APGMomentumBuffer> apg_mbufs;
@@ -424,7 +467,48 @@ static int dit_ggml_generate(DiTGGML *           model,
         fprintf(stderr, "[DiT] WARNING: unsupported sampler_mode '%s', falling back to euler\n", sampler_mode);
     }
 
-    auto evaluate_velocity = [&](const std::vector<float> & x_eval, float t_eval,
+    // Hoisted scratch buffers (avoid per-step heap allocations)
+    std::vector<float> full_output;
+    if (batch_cfg) {
+        full_output.resize((size_t) n_per * N_graph);
+    }
+    std::vector<float> solver_vt;
+    std::vector<float> heun_eval_buf;
+    if (use_heun) {
+        solver_vt.resize(n_total);
+        heun_eval_buf.resize(n_total);
+    }
+    const bool dcw_active = (dcw_scaler > 0.0f || dcw_high_scaler > 0.0f) && !solver_info->injects_noise;
+    const int  dcw_Tl     = (T + 1) / 2;
+    std::vector<float> dcw_denoised;
+    std::vector<float> dcw_tmp_xL, dcw_tmp_xH, dcw_tmp_yL, dcw_tmp_yH;
+    if (dcw_active) {
+        dcw_denoised.resize(n_per);
+        dcw_tmp_xL.resize((size_t) dcw_Tl * Oc);
+        dcw_tmp_xH.resize((size_t) dcw_Tl * Oc);
+        dcw_tmp_yL.resize((size_t) dcw_Tl * Oc);
+        dcw_tmp_yH.resize((size_t) dcw_Tl * Oc);
+    }
+
+    // Track whether t_enc currently holds null_enc_buf in 2-pass CFG mode
+    bool enc_is_null = false;
+
+    auto upload_resident_for_sched = [&]() {
+        if (!dit_graph.direct) {
+            ggml_backend_tensor_set(t_pos, pos_data.data(), 0, pos_data.size() * sizeof(int32_t));
+            if (t_sa_mask_sw) {
+                ggml_backend_tensor_set(t_sa_mask_sw, sa_sw_data.data(), 0, sa_sw_data.size() * sizeof(uint16_t));
+            }
+            if (t_sa_mask_pad) {
+                ggml_backend_tensor_set(t_sa_mask_pad, sa_pad_data.data(), 0, sa_pad_data.size() * sizeof(uint16_t));
+            }
+            if (t_ca_mask) {
+                ggml_backend_tensor_set(t_ca_mask, ca_data.data(), 0, ca_data.size() * sizeof(uint16_t));
+            }
+        }
+    };
+
+    auto evaluate_velocity = [&](const float * x_eval, float t_eval, int eval_step_idx,
                                  std::vector<float> & velocity_out) {
         if (t_t) {
             ggml_backend_tensor_set(t_t, &t_eval, 0, sizeof(float));
@@ -432,57 +516,77 @@ static int dit_ggml_generate(DiTGGML *           model,
         if (t_tr) {
             ggml_backend_tensor_set(t_tr, &t_eval, 0, sizeof(float));
         }
-        ggml_backend_tensor_set(t_enc, enc_buf.data(), 0, enc_buf.size() * sizeof(float));
-        ggml_backend_tensor_set(t_pos, pos_data.data(), 0, S * N_graph * sizeof(int32_t));
-        ggml_backend_tensor_set(t_sa_mask_sw, sa_sw_data.data(), 0, S * S * N_graph * sizeof(uint16_t));
-        ggml_backend_tensor_set(t_sa_mask_pad, sa_pad_data.data(), 0, S * S * N_graph * sizeof(uint16_t));
-        ggml_backend_tensor_set(t_ca_mask, ca_data.data(), 0, enc_S * S * N_graph * sizeof(uint16_t));
+        if (!dit_graph.direct || enc_is_null) {
+            ggml_backend_tensor_set(t_enc, enc_buf.data(), 0, enc_buf.size() * sizeof(float));
+            enc_is_null = false;
+        }
+        upload_resident_for_sched();
+
         for (int b = 0; b < N; ++b) {
             for (int t = 0; t < T; ++t) {
-                memcpy(&input_buf[b * T * in_ch + t * in_ch + ctx_ch], &x_eval[b * n_per + t * Oc],
-                       Oc * sizeof(float));
+                memcpy(&input_buf[(size_t) b * T * in_ch + (size_t) t * in_ch + ctx_ch],
+                       &x_eval[(size_t) b * n_per + (size_t) t * Oc], Oc * sizeof(float));
             }
             if (batch_cfg) {
-                memcpy(&input_buf[(N + b) * T * in_ch], &input_buf[b * T * in_ch], T * in_ch * sizeof(float));
+                memcpy(&input_buf[(size_t) (N + b) * T * in_ch], &input_buf[(size_t) b * T * in_ch],
+                       (size_t) T * in_ch * sizeof(float));
             }
         }
-        ggml_backend_tensor_set(t_input, input_buf.data(), 0, in_ch * T * N_graph * sizeof(float));
-        ggml_backend_sched_graph_compute(model->sched, gf);
+        ggml_backend_tensor_set(t_input, input_buf.data(), 0, input_buf.size() * sizeof(float));
+        static_graph_compute(&dit_graph, model->backend, model->sched, gf);
 
-        const float progress = num_steps > 1
-            ? (schedule[0] - t_eval) / (schedule[0] - schedule[num_steps - 1]) : 1.0f;
+        const float progress =
+            num_steps > 1 ? static_cast<float>(eval_step_idx) / static_cast<float>(num_steps - 1) : 1.0f;
         const bool cfg_at_eval = do_cfg && progress >= cfg_interval_start && progress <= cfg_interval_end;
         std::vector<APGMomentumBuffer> local_apg = apg_mbufs;
         velocity_out.resize(n_total);
         if (batch_cfg) {
-            std::vector<float> full_output(n_per * N_graph);
             ggml_backend_tensor_get(t_output, full_output.data(), 0, full_output.size() * sizeof(float));
             for (int b = 0; b < N; ++b) {
-                const float * cond = full_output.data() + b * n_per;
-                const float * uncond = full_output.data() + (N + b) * n_per;
+                const float * cond   = full_output.data() + (size_t) b * n_per;
+                const float * uncond = full_output.data() + (size_t) (N + b) * n_per;
                 if (cfg_at_eval) {
-                    apg_forward(cond, uncond, guidance_scale, local_apg[b], velocity_out.data() + b * n_per, Oc, T);
+                    apg_forward(cond, uncond, guidance_scale, local_apg[b], velocity_out.data() + (size_t) b * n_per,
+                                Oc, T);
                 } else {
-                    memcpy(velocity_out.data() + b * n_per, cond, n_per * sizeof(float));
+                    memcpy(velocity_out.data() + (size_t) b * n_per, cond, (size_t) n_per * sizeof(float));
                 }
             }
         } else if (do_cfg) {
-            std::vector<float> cond(n_total), uncond(n_total);
-            ggml_backend_tensor_get(t_output, cond.data(), 0, cond.size() * sizeof(float));
-            ggml_backend_tensor_set(t_enc, null_enc_buf.data(), 0, null_enc_buf.size() * sizeof(float));
-            ggml_backend_tensor_set(t_input, input_buf.data(), 0, in_ch * T * N * sizeof(float));
-            ggml_backend_sched_graph_compute(model->sched, gf);
-            ggml_backend_tensor_get(t_output, uncond.data(), 0, uncond.size() * sizeof(float));
-            for (int b = 0; b < N; ++b) {
-                if (cfg_at_eval) {
-                    apg_forward(cond.data() + b * n_per, uncond.data() + b * n_per, guidance_scale, local_apg[b],
-                                velocity_out.data() + b * n_per, Oc, T);
+            ggml_backend_tensor_get(t_output, vt_cond.data(), 0, (size_t) n_total * sizeof(float));
+            if (cfg_at_eval) {
+                ggml_backend_tensor_set(t_enc, null_enc_buf.data(), 0, null_enc_buf.size() * sizeof(float));
+                enc_is_null = true;
+                if (!dit_graph.direct) {
+                    if (t_t) {
+                        ggml_backend_tensor_set(t_t, &t_eval, 0, sizeof(float));
+                    }
+                    if (t_tr) {
+                        ggml_backend_tensor_set(t_tr, &t_eval, 0, sizeof(float));
+                    }
+                    ggml_backend_tensor_set(t_input, input_buf.data(), 0, (size_t) in_ch * T * N * sizeof(float));
+                    upload_resident_for_sched();
                 } else {
-                    memcpy(velocity_out.data() + b * n_per, cond.data() + b * n_per, n_per * sizeof(float));
+                    // t_input is input-only (may be aliased), re-upload it; t_t/t_tr are also input-only
+                    if (t_t) {
+                        ggml_backend_tensor_set(t_t, &t_eval, 0, sizeof(float));
+                    }
+                    if (t_tr) {
+                        ggml_backend_tensor_set(t_tr, &t_eval, 0, sizeof(float));
+                    }
+                    ggml_backend_tensor_set(t_input, input_buf.data(), 0, (size_t) in_ch * T * N * sizeof(float));
                 }
+                static_graph_compute(&dit_graph, model->backend, model->sched, gf);
+                ggml_backend_tensor_get(t_output, vt_uncond.data(), 0, (size_t) n_total * sizeof(float));
+                for (int b = 0; b < N; ++b) {
+                    apg_forward(vt_cond.data() + (size_t) b * n_per, vt_uncond.data() + (size_t) b * n_per,
+                                guidance_scale, local_apg[b], velocity_out.data() + (size_t) b * n_per, Oc, T);
+                }
+            } else {
+                memcpy(velocity_out.data(), vt_cond.data(), (size_t) n_total * sizeof(float));
             }
         } else {
-            ggml_backend_tensor_get(t_output, velocity_out.data(), 0, n_total * sizeof(float));
+            ggml_backend_tensor_get(t_output, velocity_out.data(), 0, (size_t) n_total * sizeof(float));
         }
     };
 
@@ -491,6 +595,7 @@ static int dit_ggml_generate(DiTGGML *           model,
     for (int step = 0; step < num_steps; step++) {
         if (cancel && cancel(cancel_data)) {
             fprintf(stderr, "[DiT] Cancelled at step %d/%d\n", step, num_steps);
+            static_graph_release(&dit_graph, model->sched);
             ggml_free(ctx);
             return -1;
         }
@@ -507,29 +612,41 @@ static int dit_ggml_generate(DiTGGML *           model,
             // Swap context latents for cond slots [0, N)
             for (int b = 0; b < N; b++) {
                 for (int t = 0; t < T; t++) {
-                    memcpy(&input_buf[b * T * in_ch + t * in_ch], &context_switch[b * T * ctx_ch + t * ctx_ch],
-                           ctx_ch * sizeof(float));
+                    memcpy(&input_buf[(size_t) b * T * in_ch + (size_t) t * in_ch],
+                           &context_switch[(size_t) b * T * ctx_ch + (size_t) t * ctx_ch], ctx_ch * sizeof(float));
                 }
                 // Batched CFG: uncond slot mirrors cond context
                 if (batch_cfg) {
-                    memcpy(&input_buf[(N + b) * T * in_ch], &input_buf[b * T * in_ch], T * in_ch * sizeof(float));
+                    memcpy(&input_buf[(size_t) (N + b) * T * in_ch], &input_buf[(size_t) b * T * in_ch],
+                           (size_t) T * in_ch * sizeof(float));
                 }
             }
             // Swap encoder hidden states to text2music-encoded version.
             // Only cond slots [0, N) are updated; uncond slots [N, 2N) keep null.
             if (enc_switch) {
-                memcpy(enc_buf.data(), enc_switch, H_enc * enc_S * N * sizeof(float));
+                memcpy(enc_buf.data(), enc_switch, (size_t) H_enc * enc_S * N * sizeof(float));
+                if (dit_graph.direct) {
+                    ggml_backend_tensor_set(t_enc, enc_buf.data(), 0, enc_buf.size() * sizeof(float));
+                    enc_is_null = false;
+                }
 
                 // Update cross-attention mask for text2music encoder lengths
-                if (real_enc_S_switch) {
+                if (t_ca_mask && real_enc_S_switch) {
                     for (int b = 0; b < N; b++) {
                         int re = real_enc_S_switch[b];
                         for (int qi = 0; qi < S; qi++) {
                             for (int ki = 0; ki < enc_S; ki++) {
-                                float v                                  = (ki < re) ? 0.0f : -INFINITY;
-                                ca_data[b * enc_S * S + qi * enc_S + ki] = ggml_fp32_to_fp16(v);
+                                float v = (ki < re) ? 0.0f : -INFINITY;
+                                ca_data[(size_t) b * enc_S * S + (size_t) qi * enc_S + ki] = ggml_fp32_to_fp16(v);
                             }
                         }
+                        if (batch_cfg) {
+                            memcpy(&ca_data[(size_t) (N + b) * enc_S * S], &ca_data[(size_t) b * enc_S * S],
+                                   (size_t) enc_S * S * sizeof(uint16_t));
+                        }
+                    }
+                    if (dit_graph.direct) {
+                        ggml_backend_tensor_set(t_ca_mask, ca_data.data(), 0, ca_data.size() * sizeof(uint16_t));
                     }
                 }
             }
@@ -544,42 +661,42 @@ static int dit_ggml_generate(DiTGGML *           model,
             ggml_backend_tensor_set(t_tr, &t_curr, 0, sizeof(float));
         }
 
-        // Re-upload constants (scheduler may reuse input buffers as scratch between computes)
-        ggml_backend_tensor_set(t_enc, enc_buf.data(), 0, enc_buf.size() * sizeof(float));
-        ggml_backend_tensor_set(t_pos, pos_data.data(), 0, S * N_graph * sizeof(int32_t));
-        ggml_backend_tensor_set(t_sa_mask_sw, sa_sw_data.data(), 0, S * S * N_graph * sizeof(uint16_t));
-        ggml_backend_tensor_set(t_sa_mask_pad, sa_pad_data.data(), 0, S * S * N_graph * sizeof(uint16_t));
-        ggml_backend_tensor_set(t_ca_mask, ca_data.data(), 0, enc_S * S * N_graph * sizeof(uint16_t));
+        // Re-upload enc_hidden only if scheduler fallback or after 2-pass CFG swapped it to null
+        if (!dit_graph.direct || enc_is_null) {
+            ggml_backend_tensor_set(t_enc, enc_buf.data(), 0, enc_buf.size() * sizeof(float));
+            enc_is_null = false;
+        }
+        upload_resident_for_sched();
 
         // Update xt portion of input: [in_ch, T, N_graph] (context_latents pre-filled)
         // Both cond and uncond slots receive the same noisy latent
         for (int b = 0; b < N; b++) {
             for (int t = 0; t < T; t++) {
-                memcpy(&input_buf[b * T * in_ch + t * in_ch + ctx_ch], &xt[b * n_per + t * Oc], Oc * sizeof(float));
+                memcpy(&input_buf[(size_t) b * T * in_ch + (size_t) t * in_ch + ctx_ch],
+                       &xt[(size_t) b * n_per + (size_t) t * Oc], Oc * sizeof(float));
             }
             if (batch_cfg) {
                 for (int t = 0; t < T; t++) {
-                    memcpy(&input_buf[(N + b) * T * in_ch + t * in_ch + ctx_ch], &xt[b * n_per + t * Oc],
-                           Oc * sizeof(float));
+                    memcpy(&input_buf[(size_t) (N + b) * T * in_ch + (size_t) t * in_ch + ctx_ch],
+                           &xt[(size_t) b * n_per + (size_t) t * Oc], Oc * sizeof(float));
                 }
             }
         }
-        ggml_backend_tensor_set(t_input, input_buf.data(), 0, in_ch * T * N_graph * sizeof(float));
+        ggml_backend_tensor_set(t_input, input_buf.data(), 0, input_buf.size() * sizeof(float));
 
         // Conditional forward pass
-        ggml_backend_sched_graph_compute(model->sched, gf);
+        static_graph_compute(&dit_graph, model->backend, model->sched, gf);
 
         // dump intermediate tensors on step 0 (sample 0 only for batch)
         if (step == 0 && dbg && dbg->enabled) {
             auto dump_named = [&](const char * name) {
                 struct ggml_tensor * t = ggml_graph_get_tensor(gf, name);
                 if (t) {
-                    // For batched tensors, dump only sample 0 (first slice)
                     int64_t            n0           = t->ne[0];
                     int64_t            n1           = t->ne[1];
-                    int64_t            sample_elems = n0 * n1;  // [ne0, ne1] of first sample
-                    std::vector<float> buf(sample_elems);
-                    ggml_backend_tensor_get(t, buf.data(), 0, sample_elems * sizeof(float));
+                    int64_t            sample_elems = n0 * n1;
+                    std::vector<float> buf((size_t) sample_elems);
+                    ggml_backend_tensor_get(t, buf.data(), 0, (size_t) sample_elems * sizeof(float));
                     if (n1 <= 1) {
                         debug_dump_1d(dbg, name, buf.data(), (int) n0);
                     } else {
@@ -596,7 +713,7 @@ static int dit_ggml_generate(DiTGGML *           model,
             dump_named("temb_lin1_t");
             dump_named("temb_lin1_r");
             dump_named("hidden_after_proj_in");
-            dump_named("proj_in_input");
+            dump_named("input_latents");
             dump_named("enc_after_cond_emb");
             dump_named("layer0_sa_input");
             dump_named("layer0_q_after_rope");
@@ -615,15 +732,14 @@ static int dit_ggml_generate(DiTGGML *           model,
         }
 
         const float cfg_progress = num_steps > 1 ? static_cast<float>(step) / (num_steps - 1) : 1.0f;
-        const bool apply_cfg = do_cfg && cfg_progress >= cfg_interval_start && cfg_progress <= cfg_interval_end;
+        const bool  apply_cfg    = do_cfg && cfg_progress >= cfg_interval_start && cfg_progress <= cfg_interval_end;
 
         // Read velocity output and apply CFG
         if (batch_cfg) {
             // Output is [Oc, T, 2N]: first N = conditional, last N = unconditional
-            std::vector<float> full_output(n_per * N_graph);
-            ggml_backend_tensor_get(t_output, full_output.data(), 0, n_per * N_graph * sizeof(float));
-            memcpy(vt_cond.data(), full_output.data(), n_total * sizeof(float));
-            memcpy(vt_uncond.data(), full_output.data() + n_total, n_total * sizeof(float));
+            ggml_backend_tensor_get(t_output, full_output.data(), 0, full_output.size() * sizeof(float));
+            memcpy(vt_cond.data(), full_output.data(), (size_t) n_total * sizeof(float));
+            memcpy(vt_uncond.data(), full_output.data() + n_total, (size_t) n_total * sizeof(float));
 
             if (dbg && dbg->enabled) {
                 char name[64];
@@ -635,15 +751,16 @@ static int dit_ggml_generate(DiTGGML *           model,
 
             for (int b = 0; b < N; b++) {
                 if (apply_cfg) {
-                    apg_forward(vt_cond.data() + b * n_per, vt_uncond.data() + b * n_per, guidance_scale, apg_mbufs[b],
-                                vt.data() + b * n_per, Oc, T);
+                    apg_forward(vt_cond.data() + (size_t) b * n_per, vt_uncond.data() + (size_t) b * n_per,
+                                guidance_scale, apg_mbufs[b], vt.data() + (size_t) b * n_per, Oc, T);
                 } else {
-                    memcpy(vt.data() + b * n_per, vt_cond.data() + b * n_per, n_per * sizeof(float));
+                    memcpy(vt.data() + (size_t) b * n_per, vt_cond.data() + (size_t) b * n_per,
+                           (size_t) n_per * sizeof(float));
                 }
             }
         } else if (do_cfg) {
             // 2-pass: conditional output already computed, read it
-            ggml_backend_tensor_get(t_output, vt_cond.data(), 0, n_total * sizeof(float));
+            ggml_backend_tensor_get(t_output, vt_cond.data(), 0, (size_t) n_total * sizeof(float));
 
             if (dbg && dbg->enabled) {
                 char name[64];
@@ -651,54 +768,55 @@ static int dit_ggml_generate(DiTGGML *           model,
                 debug_dump_2d(dbg, name, vt_cond.data(), T, Oc);
             }
 
-            // Unconditional pass: re-upload null encoder + all inputs (scheduler clobbers buffers)
-            ggml_backend_tensor_set(t_enc, null_enc_buf.data(), 0, H_enc * enc_S * N * sizeof(float));
-            ggml_backend_tensor_set(t_input, input_buf.data(), 0, in_ch * T * N * sizeof(float));
-            if (t_t) {
-                ggml_backend_tensor_set(t_t, &t_curr, 0, sizeof(float));
-            }
-            if (t_tr) {
-                ggml_backend_tensor_set(t_tr, &t_curr, 0, sizeof(float));
-            }
-            ggml_backend_tensor_set(t_pos, pos_data.data(), 0, S * N * sizeof(int32_t));
-            ggml_backend_tensor_set(t_sa_mask_sw, sa_sw_data.data(), 0, S * S * N * sizeof(uint16_t));
-            ggml_backend_tensor_set(t_sa_mask_pad, sa_pad_data.data(), 0, S * S * N * sizeof(uint16_t));
-            ggml_backend_tensor_set(t_ca_mask, ca_data.data(), 0, enc_S * S * N * sizeof(uint16_t));
+            if (apply_cfg || (dbg && dbg->enabled)) {
+                // Unconditional pass: swap enc to null, re-upload non-resident inputs
+                ggml_backend_tensor_set(t_enc, null_enc_buf.data(), 0, null_enc_buf.size() * sizeof(float));
+                enc_is_null = true;
+                ggml_backend_tensor_set(t_input, input_buf.data(), 0, (size_t) in_ch * T * N * sizeof(float));
+                if (t_t) {
+                    ggml_backend_tensor_set(t_t, &t_curr, 0, sizeof(float));
+                }
+                if (t_tr) {
+                    ggml_backend_tensor_set(t_tr, &t_curr, 0, sizeof(float));
+                }
+                upload_resident_for_sched();
 
-            ggml_backend_sched_graph_compute(model->sched, gf);
-            ggml_backend_tensor_get(t_output, vt_uncond.data(), 0, n_total * sizeof(float));
+                static_graph_compute(&dit_graph, model->backend, model->sched, gf);
+                ggml_backend_tensor_get(t_output, vt_uncond.data(), 0, (size_t) n_total * sizeof(float));
 
-            if (dbg && dbg->enabled) {
-                char name[64];
-                snprintf(name, sizeof(name), "dit_step%d_vt_uncond", step);
-                debug_dump_2d(dbg, name, vt_uncond.data(), T, Oc);
+                if (dbg && dbg->enabled) {
+                    char name[64];
+                    snprintf(name, sizeof(name), "dit_step%d_vt_uncond", step);
+                    debug_dump_2d(dbg, name, vt_uncond.data(), T, Oc);
+                }
             }
 
             for (int b = 0; b < N; b++) {
                 if (apply_cfg) {
-                    apg_forward(vt_cond.data() + b * n_per, vt_uncond.data() + b * n_per, guidance_scale, apg_mbufs[b],
-                                vt.data() + b * n_per, Oc, T);
+                    apg_forward(vt_cond.data() + (size_t) b * n_per, vt_uncond.data() + (size_t) b * n_per,
+                                guidance_scale, apg_mbufs[b], vt.data() + (size_t) b * n_per, Oc, T);
                 } else {
-                    memcpy(vt.data() + b * n_per, vt_cond.data() + b * n_per, n_per * sizeof(float));
+                    memcpy(vt.data() + (size_t) b * n_per, vt_cond.data() + (size_t) b * n_per,
+                           (size_t) n_per * sizeof(float));
                 }
             }
         } else {
             // read velocity output: [Oc, T, N]
-            ggml_backend_tensor_get(t_output, vt.data(), 0, n_total * sizeof(float));
+            ggml_backend_tensor_get(t_output, vt.data(), 0, (size_t) n_total * sizeof(float));
         }
 
         if (velocity_norm_threshold > 0.0f) {
             for (int b = 0; b < N; ++b) {
                 float norm_squared = 0.0f;
                 for (int i = 0; i < n_per; ++i) {
-                    const float value = vt[b * n_per + i];
+                    const float value = vt[(size_t) b * n_per + i];
                     norm_squared += value * value;
                 }
                 const float norm = std::sqrt(norm_squared);
                 if (norm > velocity_norm_threshold) {
                     const float scale = velocity_norm_threshold / norm;
                     for (int i = 0; i < n_per; ++i) {
-                        vt[b * n_per + i] *= scale;
+                        vt[(size_t) b * n_per + i] *= scale;
                     }
                 }
             }
@@ -731,75 +849,53 @@ static int dit_ggml_generate(DiTGGML *           model,
 
             // Modular solver dispatch. The solver mutates xt in place.
             solver_state.step_index = step;
-            std::vector<float> solver_vt(n_total);
             SolverModelFn model_fn;
             if (use_heun) {
                 model_fn = [&](const float * x_eval, float t_eval) {
-                    std::vector<float> x_copy(x_eval, x_eval + n_total);
-                    std::vector<float> evaluated;
-                    evaluate_velocity(x_copy, t_eval, evaluated);
-                    memcpy(solver_vt.data(), evaluated.data(), n_total * sizeof(float));
+                    evaluate_velocity(x_eval, t_eval, step + 1, heun_eval_buf);
+                    memcpy(solver_vt.data(), heun_eval_buf.data(), (size_t) n_total * sizeof(float));
                 };
             }
             solver_info->step_fn(xt.data(), vt.data(), t_curr, t_next, n_total, solver_state, model_fn,
                                  use_heun ? solver_vt.data() : vt.data());
             if (use_heun) {
-                memcpy(vt.data(), solver_vt.data(), n_total * sizeof(float));
+                memcpy(vt.data(), solver_vt.data(), (size_t) n_total * sizeof(float));
                 fprintf(stderr, "[DiT] Heun corrector step %d/%d\n", step + 1, num_steps);
             }
 
             // DCW: Differential Correction in Wavelet domain (CVPR 2026).
-            // Sampler-side correction for SNR-t bias in flow matching.
-            // 4 modes with per-mode t-modulation, conformant to the reference
-            // code AMAP-ML/DCW (generate.py, FlowMatchEulerDiscreteScheduler.py):
-            //   low:    s = t_curr * dcw_scaler          (strong at high noise)
-            //   high:   s = (1 - t_curr) * dcw_scaler    (strong near clean)
-            //   double: low = t_curr * dcw_scaler, high = (1 - t_curr) * dcw_high_scaler
-            //   pix:    s = dcw_scaler                   (constant, no modulation)
-            // Rationale: diffusion models reconstruct low-freq before high-freq,
-            // so the correction tracks the reconstruction timeline per band.
-            // ODE-only: denoised = xt_after - vt * t_next (reconstructed from
-            // post-step xt, since xt_before = xt + vt * dt for Euler ODE so
-            // denoised = xt_before - vt * t_curr = xt - vt * t_next).
-            bool dcw_active = (dcw_scaler > 0.0f || dcw_high_scaler > 0.0f) && !solver_info->injects_noise;
             if (dcw_active) {
-                int                Tl = (T + 1) / 2;
-                std::vector<float> denoised(n_per);
-                std::vector<float> tmp_xL(Tl * Oc), tmp_xH(Tl * Oc);
-                std::vector<float> tmp_yL(Tl * Oc), tmp_yH(Tl * Oc);
-                bool               is_low    = (strcmp(dcw_mode, "low") == 0);
-                bool               is_high   = (strcmp(dcw_mode, "high") == 0);
-                bool               is_double = (strcmp(dcw_mode, "double") == 0);
-                bool               is_pix    = (strcmp(dcw_mode, "pix") == 0);
+                bool is_low    = (strcmp(dcw_mode, "low") == 0);
+                bool is_high   = (strcmp(dcw_mode, "high") == 0);
+                bool is_double = (strcmp(dcw_mode, "double") == 0);
+                bool is_pix    = (strcmp(dcw_mode, "pix") == 0);
                 if (!is_low && !is_high && !is_double && !is_pix) {
-                    // Unknown mode: fall back to "low" (safest, paper default)
                     is_low = true;
                 }
-                // Normalize the per-step correction against the reference 20-step
-                // calibration so total DCW strength stays stable when step count changes.
                 const float dcw_step_norm = num_steps > 1 ? 20.0f / static_cast<float>(num_steps) : 1.0f;
-                float s_low      = t_curr * dcw_scaler * dcw_step_norm;           // low-band coefficient
-                float s_high     = (1.0f - t_curr) * dcw_scaler * dcw_step_norm;  // high-only inverse modulation
+                float s_low      = t_curr * dcw_scaler * dcw_step_norm;
+                float s_high     = (1.0f - t_curr) * dcw_scaler * dcw_step_norm;
                 float s_double_h = (1.0f - t_curr) * dcw_high_scaler * dcw_step_norm;
-                float s_pix      = dcw_scaler * dcw_step_norm;                    // constant per paper
+                float s_pix      = dcw_scaler * dcw_step_norm;
                 for (int b = 0; b < N; b++) {
-                    const float * xt_b = xt.data() + b * n_per;
-                    const float * vt_b = vt.data() + b * n_per;
+                    const float * xt_b = xt.data() + (size_t) b * n_per;
+                    const float * vt_b = vt.data() + (size_t) b * n_per;
                     for (int i = 0; i < n_per; i++) {
-                        denoised[i] = xt_b[i] - vt_b[i] * t_next;
+                        dcw_denoised[i] = xt_b[i] - vt_b[i] * t_next;
                     }
-                    float * xt_bw = xt.data() + b * n_per;
+                    float * xt_bw = xt.data() + (size_t) b * n_per;
                     if (is_low) {
-                        dcw_haar_low_inplace(xt_bw, denoised.data(), T, Oc, s_low, tmp_xL.data(), tmp_xH.data(),
-                                             tmp_yL.data(), tmp_yH.data());
+                        dcw_haar_low_inplace(xt_bw, dcw_denoised.data(), T, Oc, s_low, dcw_tmp_xL.data(),
+                                             dcw_tmp_xH.data(), dcw_tmp_yL.data(), dcw_tmp_yH.data());
                     } else if (is_high) {
-                        dcw_haar_high_inplace(xt_bw, denoised.data(), T, Oc, s_high, tmp_xL.data(), tmp_xH.data(),
-                                              tmp_yL.data(), tmp_yH.data());
+                        dcw_haar_high_inplace(xt_bw, dcw_denoised.data(), T, Oc, s_high, dcw_tmp_xL.data(),
+                                              dcw_tmp_xH.data(), dcw_tmp_yL.data(), dcw_tmp_yH.data());
                     } else if (is_double) {
-                        dcw_haar_double_inplace(xt_bw, denoised.data(), T, Oc, s_low, s_double_h, tmp_xL.data(),
-                                                tmp_xH.data(), tmp_yL.data(), tmp_yH.data());
-                    } else {  // is_pix
-                        dcw_pix_inplace(xt_bw, denoised.data(), T, Oc, s_pix);
+                        dcw_haar_double_inplace(xt_bw, dcw_denoised.data(), T, Oc, s_low, s_double_h,
+                                                dcw_tmp_xL.data(), dcw_tmp_xH.data(), dcw_tmp_yL.data(),
+                                                dcw_tmp_yH.data());
+                    } else {
+                        dcw_pix_inplace(xt_bw, dcw_denoised.data(), T, Oc, s_pix);
                     }
                 }
                 fprintf(stderr, "[DiT] DCW step %d/%d mode=%s (t_curr=%.3f)\n", step + 1, num_steps, dcw_mode, t_curr);
@@ -811,10 +907,10 @@ static int dit_ggml_generate(DiTGGML *           model,
                         if (t >= repaint_t0 && t < repaint_t1) {
                             continue;
                         }
-                        const int source_t = std::min(t, repaint_source_T - 1);
-                        const float * source = repaint_source_latents + source_t * Oc;
-                        const float * source_noise = noise + b * n_per + t * Oc;
-                        float * target = xt.data() + b * n_per + t * Oc;
+                        const int     source_t     = std::min(t, repaint_source_T - 1);
+                        const float * source       = repaint_source_latents + (size_t) source_t * Oc;
+                        const float * source_noise = noise + (size_t) b * n_per + (size_t) t * Oc;
+                        float *       target       = xt.data() + (size_t) b * n_per + (size_t) t * Oc;
                         for (int channel = 0; channel < Oc; ++channel) {
                             target[channel] = t_next * source_noise[channel] + (1.0f - t_next) * source[channel];
                         }
@@ -841,7 +937,7 @@ static int dit_ggml_generate(DiTGGML *           model,
     // Batch diagnostic: report per-sample stats to catch corruption
     if (N >= 2) {
         for (int b = 0; b < N; b++) {
-            const float * s  = output + b * n_per;
+            const float * s  = output + (size_t) b * n_per;
             float         mn = s[0], mx = s[0], sum = 0.0f;
             int           n_nan = 0;
             for (int i = 0; i < n_per; i++) {
@@ -863,6 +959,7 @@ static int dit_ggml_generate(DiTGGML *           model,
         }
     }
 
+    static_graph_release(&dit_graph, model->sched);
     ggml_free(ctx);
     return 0;
 }

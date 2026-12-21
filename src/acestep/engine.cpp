@@ -1,5 +1,6 @@
 #include <acestep/engine.hpp>
 
+#include "audio-resample.h"
 #include "model-store.h"
 #include "pipeline-lm.h"
 #include "pipeline-synth.h"
@@ -27,6 +28,10 @@ bool valid_audio(const AudioBuffer& audio, std::string* error) {
     if (audio.interleaved_stereo.empty()) {
         return true;
     }
+    if (audio.sample_rate <= 0) {
+        *error = "audio sample_rate must be positive";
+        return false;
+    }
     if ((audio.interleaved_stereo.size() % 2) != 0) {
         *error = "stereo audio must contain an even number of samples";
         return false;
@@ -35,28 +40,34 @@ bool valid_audio(const AudioBuffer& audio, std::string* error) {
 }
 
 AudioBuffer resample_audio(const AudioBuffer& input) {
-    if (input.interleaved_stereo.empty() || input.sample_rate == 48000) {
+    if (input.interleaved_stereo.empty() || input.sample_rate <= 0 || input.sample_rate == 48000) {
         return input;
     }
 
     const size_t input_frames = input.interleaved_stereo.size() / 2;
-    const size_t output_frames = std::max<size_t>(
-        1, static_cast<size_t>(std::llround(
-            static_cast<double>(input_frames) * 48000.0 / input.sample_rate)));
+    std::vector<float> planar_in(input_frames * 2);
+    for (size_t frame = 0; frame < input_frames; ++frame) {
+        planar_in[frame]                = input.interleaved_stereo[frame * 2];
+        planar_in[input_frames + frame] = input.interleaved_stereo[frame * 2 + 1];
+    }
+
+    int out_frames = 0;
+    float* planar_out = audio_resample(
+        planar_in.data(), static_cast<int>(input_frames), input.sample_rate, 48000, 2, &out_frames);
+    if (!planar_out || out_frames <= 0) {
+        std::free(planar_out);
+        return input;
+    }
+
     AudioBuffer output;
     output.sample_rate = 48000;
-    output.interleaved_stereo.resize(output_frames * 2);
-    for (size_t frame = 0; frame < output_frames; ++frame) {
-        const double source_position = static_cast<double>(frame) * input.sample_rate / 48000.0;
-        const size_t first = std::min(static_cast<size_t>(source_position), input_frames - 1);
-        const size_t second = std::min(first + 1, input_frames - 1);
-        const float fraction = static_cast<float>(source_position - first);
-        for (int channel = 0; channel < 2; ++channel) {
-            const float a = input.interleaved_stereo[first * 2 + channel];
-            const float b = input.interleaved_stereo[second * 2 + channel];
-            output.interleaved_stereo[frame * 2 + channel] = a + (b - a) * fraction;
-        }
+    output.interleaved_stereo.resize(static_cast<size_t>(out_frames) * 2);
+    for (int frame = 0; frame < out_frames; ++frame) {
+        output.interleaved_stereo[static_cast<size_t>(frame) * 2] = planar_out[frame];
+        output.interleaved_stereo[static_cast<size_t>(frame) * 2 + 1] =
+            planar_out[static_cast<size_t>(out_frames) + frame];
     }
+    std::free(planar_out);
     return output;
 }
 
@@ -136,23 +147,40 @@ void apply_audio_postprocessing(const GenerationRequest& request, AceAudio* audi
         return;
     }
     const size_t sample_count = static_cast<size_t>(audio->n_samples) * 2;
-    if (request.enable_normalization) {
+    if (request.enable_normalization && std::isfinite(request.normalization_db)) {
         float peak = 0.0f;
         for (size_t index = 0; index < sample_count; ++index) {
-            peak = std::max(peak, std::abs(audio->samples[index]));
+            const float v = std::abs(audio->samples[index]);
+            if (std::isfinite(v)) {
+                peak = std::max(peak, v);
+            }
         }
         if (peak >= 1.0e-6f) {
-            const float target = std::pow(10.0f, request.normalization_db / 20.0f);
+            const float clamped_db = std::clamp(request.normalization_db, -120.0f, 24.0f);
+            const float target = std::pow(10.0f, clamped_db / 20.0f);
             const float scale = target / peak;
-            for (size_t index = 0; index < sample_count; ++index) {
-                audio->samples[index] *= scale;
+            if (std::isfinite(scale) && scale > 0.0f) {
+                for (size_t index = 0; index < sample_count; ++index) {
+                    audio->samples[index] *= scale;
+                }
             }
         }
     }
-    const int fade_in_samples = std::clamp(
-        static_cast<int>(request.fade_in_duration * audio->sample_rate), 0, audio->n_samples);
-    const int fade_out_samples = std::clamp(
-        static_cast<int>(request.fade_out_duration * audio->sample_rate), 0, audio->n_samples);
+    if (audio->sample_rate <= 0) {
+        return;
+    }
+    auto safe_fade_samples = [&](float duration_sec) -> int {
+        if (!std::isfinite(duration_sec) || duration_sec <= 0.0f) {
+            return 0;
+        }
+        const double raw = static_cast<double>(duration_sec) * static_cast<double>(audio->sample_rate);
+        if (raw >= static_cast<double>(audio->n_samples)) {
+            return audio->n_samples;
+        }
+        return static_cast<int>(raw);
+    };
+    const int fade_in_samples = safe_fade_samples(request.fade_in_duration);
+    const int fade_out_samples = safe_fade_samples(request.fade_out_duration);
     for (int frame = 0; frame < fade_in_samples; ++frame) {
         const float scale = static_cast<float>(frame) / std::max(fade_in_samples, 1);
         audio->samples[frame] *= scale;
@@ -284,6 +312,7 @@ std::expected<void, std::string> Engine::load() {
     understand_params.max_seq = impl_->options.max_sequence_length;
     understand_params.max_batch = impl_->options.max_batch;
     understand_params.use_fa = impl_->options.use_flash_attention;
+    understand_params.clamp_fp16 = impl_->options.clamp_fp16;
     understand_params.vae_chunk = impl_->options.vae_chunk_size;
     understand_params.vae_overlap = impl_->options.vae_overlap_size;
     {

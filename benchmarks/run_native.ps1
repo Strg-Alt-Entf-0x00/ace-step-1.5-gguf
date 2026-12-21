@@ -13,7 +13,15 @@ param(
     [ValidateRange(1, 100)]
     [int] $Runs = 3,
     [ValidateRange(0, 100)]
-    [int] $WarmupRuns = 1
+    [int] $WarmupRuns = 1,
+    [ValidateSet("keep-loaded", "strict", "cache-vae", "cache-text-vae", "cache-small")]
+    [string] $Residency = "keep-loaded",
+    [ValidateRange(0, 256)]
+    [int] $Threads = 0,
+    [ValidateRange(0, 65536)]
+    [int] $MaxSeq = 0,
+    [switch] $NoFlashAttention,
+    [string] $SaveWav = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -77,8 +85,21 @@ try {
         "--vae", $modelPaths.vae,
         "--runs", "$Runs",
         "--warmup-runs", "$WarmupRuns",
+        "--residency", $Residency,
         "--output", $temporaryReport
     )
+    if ($Threads -gt 0) {
+        $nativeArguments += @("--threads", "$Threads")
+    }
+    if ($MaxSeq -gt 0) {
+        $nativeArguments += @("--max-seq", "$MaxSeq")
+    }
+    if ($NoFlashAttention) {
+        $nativeArguments += @("--no-flash-attention")
+    }
+    if (-not [string]::IsNullOrWhiteSpace($SaveWav)) {
+        $nativeArguments += @("--save-wav", [System.IO.Path]::GetFullPath($SaveWav))
+    }
     $previousErrorPreference = $ErrorActionPreference
     $nativeExitCode = -1
     try {
@@ -94,11 +115,11 @@ try {
 
     $native = Get-Content -LiteralPath $temporaryReport -Raw | ConvertFrom-Json
     $profileEvents = New-Object System.Collections.Generic.List[object]
-    $profilingEnabled = [bool]$native.benchmark.build.profiling_enabled
+    $profilingEnabled = [bool]$native.build.profiling_enabled
     $currentPhase = "startup"
     $currentRunIndex = $null
     foreach ($line in Get-Content -LiteralPath $profileLogPath) {
-        if ($line -match '^\[Benchmark\] phase=(?<phase>[a-z_]+)(?: index=(?<index>\d+))?$') {
+        if ($line -match '^\[Benchmark\] phase=(?<phase>[a-z_]+)(?: index=(?<index>\d+))?') {
             $currentPhase = $Matches.phase
             $currentRunIndex = if ($Matches.index) { [int]$Matches.index } else { $null }
             continue
@@ -201,7 +222,7 @@ try {
         completed_at_utc = [DateTime]::UtcNow.ToString("o")
         benchmark = $native
         profiling = [ordered]@{
-            enabled = [bool]$native.benchmark.build.profiling_enabled
+            enabled = $profilingEnabled
             clock = "monotonic host wall clock"
             scope_semantics = "inclusive; nested stage durations overlap"
             event_count = $profileEvents.Count

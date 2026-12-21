@@ -270,11 +270,10 @@ int ops_resolve_params(const AceSynth * ctx, const AceRequest * reqs, int batch_
         s.guidance_scale = 1.0f;
     } else if (ctx->meta->is_turbo && s.guidance_scale > 1.0f) {
         fprintf(stderr,
-                "[Resolve-Params] WARNING: guidance_scale=%.1f on turbo model. "
-                "Distilled turbo internalizes guidance; stacking CFG on top usually "
-                "oversaturates. Use it only if you know what you do (typically a merge).\n",
+                "[Resolve-Params] WARNING: guidance_scale=%.1f on turbo model clamped to 1.0 "
+                "(distilled turbo internalizes guidance; stacking CFG oversaturates).\n",
                 s.guidance_scale);
-            s.guidance_scale = 1.0f;
+        s.guidance_scale = 1.0f;
     }
 
     if (s.shift <= 0.0f) {
@@ -635,7 +634,7 @@ int ops_build_context(const AceSynth * ctx, const AceRequest * reqs, int batch_n
     // Passthrough: per-batch detokenized FSQ codes + silence padding, mask = 1.0.
     // Text2music: silence only, mask = 1.0.
     s.repaint_t0 = 0, s.repaint_t1 = 0;
-    if (s.is_repaint) {
+    if (s.is_repaint || s.is_lego_region) {
         s.repaint_t0 = (int) (s.rs * 48000.0f / 1920.0f);
         s.repaint_t1 = (int) (s.re * 48000.0f / 1920.0f);
         if (s.repaint_t0 < 0) {

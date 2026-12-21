@@ -7,6 +7,7 @@
 #include "bpe.h"
 #include "metadata-fsm.h"
 #include "model-store.h"
+#include "profile.h"
 #include "prompt.h"
 #include "qwen3-lm.h"
 #include "sampling.h"
@@ -51,6 +52,13 @@ static std::vector<std::string> generate_phase1_batch(Qwen3LM *                m
     int  V       = m->cfg.vocab_size;
     bool use_cfg = cfg_scale > 1.0f && uncond_tokens && !uncond_tokens->empty();
 
+    if ((int) prompt_tokens.size() >= m->cfg.max_seq_len ||
+        (use_cfg && (int) uncond_tokens->size() >= m->cfg.max_seq_len)) {
+        fprintf(stderr, "[LM-Phase1] ERROR: prompt length (%zu) exceeds KV cache capacity (%d)\n",
+                prompt_tokens.size(), m->cfg.max_seq_len);
+        return {};
+    }
+
     // KV sets: cond [0..N-1], uncond [N..2N-1] if CFG
     for (int i = 0; i < N; i++) {
         qw3lm_reset_kv(m, i);
@@ -64,17 +72,20 @@ static std::vector<std::string> generate_phase1_batch(Qwen3LM *                m
     // Prefill cond once, set 0, copy to 1..N-1
     Timer              t_prefill;
     std::vector<float> prefill_logits(V);
-    qw3lm_forward(m, prompt_tokens.data(), (int) prompt_tokens.size(), 0, prefill_logits.data());
-    for (int i = 1; i < N; i++) {
-        qw3lm_copy_kv(m, 0, i);
-    }
-
-    // Prefill uncond once, set N, copy to N+1..2N-1
     std::vector<float> prefill_logits_uncond(V);
-    if (use_cfg) {
-        qw3lm_forward(m, uncond_tokens->data(), (int) uncond_tokens->size(), N, prefill_logits_uncond.data());
+    {
+        ACESTEP_PROFILE_SCOPE("lm.phase1.prefill");
+        qw3lm_forward(m, prompt_tokens.data(), (int) prompt_tokens.size(), 0, prefill_logits.data());
         for (int i = 1; i < N; i++) {
-            qw3lm_copy_kv(m, N, N + i);
+            qw3lm_copy_kv(m, 0, i);
+        }
+
+        // Prefill uncond once, set N, copy to N+1..2N-1
+        if (use_cfg) {
+            qw3lm_forward(m, uncond_tokens->data(), (int) uncond_tokens->size(), N, prefill_logits_uncond.data());
+            for (int i = 1; i < N; i++) {
+                qw3lm_copy_kv(m, N, N + i);
+            }
         }
     }
 
@@ -162,6 +173,17 @@ static std::vector<std::string> generate_phase1_batch(Qwen3LM *                m
         }
     }
 
+    int max_prompt_len = (int) prompt_tokens.size();
+    if (use_cfg && (int) uncond_tokens->size() > max_prompt_len) {
+        max_prompt_len = (int) uncond_tokens->size();
+    }
+    int max_steps_fit = m->cfg.max_seq_len - max_prompt_len;
+    if (max_new_tokens > max_steps_fit) {
+        max_new_tokens = std::max(0, max_steps_fit);
+    }
+
+    {
+    ACESTEP_PROFILE_SCOPE("lm.phase1.decode");
     for (int step = 0; step < max_new_tokens && n_active > 0; step++) {
         if (cancel && cancel(cancel_data)) {
             fprintf(stderr, "[LM-Phase1] Cancelled at step %d\n", step);
@@ -247,6 +269,7 @@ static std::vector<std::string> generate_phase1_batch(Qwen3LM *                m
                     (double) (step + 1) * N / elapsed);
         }
     }
+    }  // ACESTEP_PROFILE_SCOPE("lm.phase1.decode")
 
     fprintf(stderr, "[LM-Phase1] Decode %.0fms\n", t_decode.ms());
 
@@ -307,6 +330,27 @@ static std::vector<std::string> run_phase2_batch(Qwen3LM *                      
     fprintf(stderr, "[LM-Phase2] max_tokens: %d, CFG: %.2f, seeds: %u..%u\n", max_tokens, cfg_scale, base_seed,
             base_seed + N - 1);
 
+    int max_prompt_len = 0;
+    for (int i = 0; i < N; i++) {
+        if ((int) prompts[i].size() > max_prompt_len) {
+            max_prompt_len = (int) prompts[i].size();
+        }
+        if (use_cfg && (int) unconds[i].size() > max_prompt_len) {
+            max_prompt_len = (int) unconds[i].size();
+        }
+    }
+    if (max_prompt_len >= m->cfg.max_seq_len) {
+        fprintf(stderr, "[LM-Phase2] ERROR: prompt length (%d) exceeds KV cache capacity (%d)\n",
+                max_prompt_len, m->cfg.max_seq_len);
+        return {};
+    }
+    int max_steps_fit = m->cfg.max_seq_len - max_prompt_len;
+    if (max_tokens > max_steps_fit) {
+        fprintf(stderr, "[LM-Phase2] WARNING: clamping max_tokens %d -> %d to fit KV cache (%d)\n",
+                max_tokens, max_steps_fit, m->cfg.max_seq_len);
+        max_tokens = std::max(0, max_steps_fit);
+    }
+
     // Reset all KV sets: cond [0..N-1], uncond [N..2N-1]
     for (int i = 0; i < N; i++) {
         qw3lm_reset_kv(m, i);
@@ -320,32 +364,34 @@ static std::vector<std::string> run_phase2_batch(Qwen3LM *                      
     // Prefill: if shared prompt, prefill once + copy KV. Otherwise prefill each.
     Timer                           t_prefill;
     std::vector<std::vector<float>> prefill_logits_vec(N, std::vector<float>(V));
-
-    if (shared_prompt) {
-        qw3lm_forward(m, prompts[0].data(), (int) prompts[0].size(), 0, prefill_logits_vec[0].data());
-        for (int i = 1; i < N; i++) {
-            qw3lm_copy_kv(m, 0, i);
-            prefill_logits_vec[i] = prefill_logits_vec[0];
-        }
-    } else {
-        for (int i = 0; i < N; i++) {
-            qw3lm_forward(m, prompts[i].data(), (int) prompts[i].size(), i, prefill_logits_vec[i].data());
-        }
-    }
-
-    // Prefill uncond
     std::vector<std::vector<float>> prefill_logits_uncond_vec(N, std::vector<float>(V));
-    if (use_cfg) {
+    {
+        ACESTEP_PROFILE_SCOPE("lm.phase2.prefill");
         if (shared_prompt) {
-            qw3lm_forward(m, unconds[0].data(), (int) unconds[0].size(), N, prefill_logits_uncond_vec[0].data());
+            qw3lm_forward(m, prompts[0].data(), (int) prompts[0].size(), 0, prefill_logits_vec[0].data());
             for (int i = 1; i < N; i++) {
-                qw3lm_copy_kv(m, N, N + i);
-                prefill_logits_uncond_vec[i] = prefill_logits_uncond_vec[0];
+                qw3lm_copy_kv(m, 0, i);
+                prefill_logits_vec[i] = prefill_logits_vec[0];
             }
         } else {
             for (int i = 0; i < N; i++) {
-                qw3lm_forward(m, unconds[i].data(), (int) unconds[i].size(), N + i,
-                              prefill_logits_uncond_vec[i].data());
+                qw3lm_forward(m, prompts[i].data(), (int) prompts[i].size(), i, prefill_logits_vec[i].data());
+            }
+        }
+
+        // Prefill uncond
+        if (use_cfg) {
+            if (shared_prompt) {
+                qw3lm_forward(m, unconds[0].data(), (int) unconds[0].size(), N, prefill_logits_uncond_vec[0].data());
+                for (int i = 1; i < N; i++) {
+                    qw3lm_copy_kv(m, N, N + i);
+                    prefill_logits_uncond_vec[i] = prefill_logits_uncond_vec[0];
+                }
+            } else {
+                for (int i = 0; i < N; i++) {
+                    qw3lm_forward(m, unconds[i].data(), (int) unconds[i].size(), N + i,
+                                  prefill_logits_uncond_vec[i].data());
+                }
             }
         }
     }
@@ -435,6 +481,8 @@ static std::vector<std::string> run_phase2_batch(Qwen3LM *                      
         }
     }
 
+    {
+    ACESTEP_PROFILE_SCOPE("lm.phase2.decode");
     for (int step = 0; step < max_tokens && n_active > 0; step++) {
         if (cancel && cancel(cancel_data)) {
             fprintf(stderr, "[LM-Phase2] Cancelled at step %d\n", step);
@@ -540,6 +588,7 @@ static std::vector<std::string> run_phase2_batch(Qwen3LM *                      
                     total_codes, (double) (step + 1) * N / elapsed);
         }
     }
+    }  // ACESTEP_PROFILE_SCOPE("lm.phase2.decode")
 
     double decode_ms = t_decode.ms();
     fprintf(stderr, "[LM-Phase2] Decode %.0fms\n", decode_ms);
@@ -645,13 +694,9 @@ int ace_lm_generate(AceLm *            ctx,
         return -1;
     }
 
-    // Read max duration from model's context length metadata
-    GGUFModel gf_inspect = {};
-    int max_dur = 600;  // fallback
-    if (gf_load(&gf_inspect, ctx->params.model_path)) {
-        max_dur = gf_get_max_duration(gf_inspect);
-        gf_close(&gf_inspect);
-    }
+    // Derive max duration from the loaded model's context length metadata
+    // without re-mmapping the multi-gigabyte GGUF file on every call.
+    int max_dur       = gf_max_duration_from_ctx_len(model->cfg.native_context_length);
     ctx->max_duration = max_dur;
 
     MetadataFSM * fsm_template = nullptr;
@@ -745,10 +790,10 @@ int ace_lm_generate(AceLm *            ctx,
             uncond = build_lm_prompt_uncond(*bpe, ace, neg_prompt);
         }
 
-        local_fsm.reset();
         MetadataFSM * active_fsm = nullptr;
 
-        if (ctx->params.use_fsm) {
+        if (fsm_template) {
+            local_fsm.reset();
             // FSM constrains CoT metadata (bpm/dur/key/lang/tsig).
             // CAPTION_VALUE is free-form (only blocks audio codes).
             // Lyrics after </think> are unconstrained.

@@ -292,8 +292,8 @@ static void cond_ggml_forward(CondGGML *           m,
         exit(1);
     }
 
-    ggml_backend_tensor_set(t_lyric_in, lyric_embed, 0, 1024 * S_lyric * sizeof(float));
-    ggml_backend_tensor_set(t_text_in, text_hidden, 0, 1024 * S_text * sizeof(float));
+    ggml_backend_tensor_set(t_lyric_in, lyric_embed, 0, (size_t) 1024 * S_lyric * sizeof(float));
+    ggml_backend_tensor_set(t_text_in, text_hidden, 0, (size_t) 1024 * S_text * sizeof(float));
 
     // Lyric positions
     {
@@ -301,47 +301,48 @@ static void cond_ggml_forward(CondGGML *           m,
         for (int i = 0; i < S_lyric; i++) {
             pos[i] = i;
         }
-        ggml_backend_tensor_set(lyric_pos, pos.data(), 0, S_lyric * sizeof(int));
+        ggml_backend_tensor_set(lyric_pos, pos.data(), 0, (size_t) S_lyric * sizeof(int));
     }
 
     // Lyric sliding window mask: bidirectional, |i-j| <= 128
     {
         const int             W = 128;
-        std::vector<uint16_t> mask_data(S_lyric * S_lyric);
+        std::vector<uint16_t> mask_data((size_t) S_lyric * S_lyric);
         for (int i = 0; i < S_lyric; i++) {
             for (int j = 0; j < S_lyric; j++) {
                 int d = i - j;
                 if (d < 0) {
                     d = -d;
                 }
-                mask_data[i * S_lyric + j] = ggml_fp32_to_fp16(d <= W ? 0.0f : -INFINITY);
+                mask_data[(size_t) i * S_lyric + j] = ggml_fp32_to_fp16(d <= W ? 0.0f : -INFINITY);
             }
         }
-        ggml_backend_tensor_set(lyric_slide_mask, mask_data.data(), 0, S_lyric * S_lyric * sizeof(uint16_t));
+        ggml_backend_tensor_set(lyric_slide_mask, mask_data.data(), 0, (size_t) S_lyric * S_lyric * sizeof(uint16_t));
         fprintf(stderr, "[CondEnc] Lyric sliding mask: %dx%d, window=%d\n", S_lyric, S_lyric, W);
     }
 
     if (has_timbre) {
-        ggml_backend_tensor_set(t_timbre_in, timbre_feats, 0, 64 * S_ref * sizeof(float));
+        ggml_backend_tensor_set(t_timbre_in, timbre_feats, 0, (size_t) 64 * S_ref * sizeof(float));
         std::vector<int> pos(S_timbre);
         for (int i = 0; i < S_timbre; i++) {
             pos[i] = i;
         }
-        ggml_backend_tensor_set(timbre_pos, pos.data(), 0, S_timbre * sizeof(int));
+        ggml_backend_tensor_set(timbre_pos, pos.data(), 0, (size_t) S_timbre * sizeof(int));
 
         // Timbre sliding window mask: bidirectional, |i-j| <= 128
         const int             W = 128;
-        std::vector<uint16_t> mask_data(S_timbre * S_timbre);
+        std::vector<uint16_t> mask_data((size_t) S_timbre * S_timbre);
         for (int i = 0; i < S_timbre; i++) {
             for (int j = 0; j < S_timbre; j++) {
                 int d = i - j;
                 if (d < 0) {
                     d = -d;
                 }
-                mask_data[i * S_timbre + j] = ggml_fp32_to_fp16(d <= W ? 0.0f : -INFINITY);
+                mask_data[(size_t) i * S_timbre + j] = ggml_fp32_to_fp16(d <= W ? 0.0f : -INFINITY);
             }
         }
-        ggml_backend_tensor_set(timbre_slide_mask, mask_data.data(), 0, S_timbre * S_timbre * sizeof(uint16_t));
+        ggml_backend_tensor_set(timbre_slide_mask, mask_data.data(), 0,
+                                (size_t) S_timbre * S_timbre * sizeof(uint16_t));
         fprintf(stderr, "[CondEnc] Timbre sliding mask: %dx%d, window=%d%s\n", S_timbre, S_timbre, W,
                 m->use_timbre_cls ? " (CLS)" : "");
     }
@@ -353,24 +354,24 @@ static void cond_ggml_forward(CondGGML *           m,
     // Pack order: lyric, timbre[0:1], text_proj
     int S_timbre_out = has_timbre ? 1 : 0;
     int S_total      = S_lyric + S_timbre_out + S_text;
-    enc_hidden.resize(H * S_total);
+    enc_hidden.resize((size_t) H * S_total);
     *out_enc_S = S_total;
 
-    int offset = 0;
+    size_t offset = 0;
 
     // Lyric: [2048, S_lyric]
-    ggml_backend_tensor_get(lyric_h, enc_hidden.data() + offset * H, 0, H * S_lyric * sizeof(float));
-    offset += S_lyric;
+    ggml_backend_tensor_get(lyric_h, enc_hidden.data() + offset * H, 0, (size_t) H * S_lyric * sizeof(float));
+    offset += (size_t) S_lyric;
 
     // Timbre: [2048, 1]
     if (timbre_out) {
-        ggml_backend_tensor_get(timbre_out, enc_hidden.data() + offset * H, 0, H * 1 * sizeof(float));
+        ggml_backend_tensor_get(timbre_out, enc_hidden.data() + offset * H, 0, (size_t) H * 1 * sizeof(float));
         offset += 1;
     }
 
     // Text projection: [2048, S_text]
-    ggml_backend_tensor_get(text_proj, enc_hidden.data() + offset * H, 0, H * S_text * sizeof(float));
-    offset += S_text;
+    ggml_backend_tensor_get(text_proj, enc_hidden.data() + offset * H, 0, (size_t) H * S_text * sizeof(float));
+    offset += (size_t) S_text;
 
     fprintf(stderr, "[Encode] Packed: lyric=%d + timbre=%d + text=%d = %d tokens\n", S_lyric, S_timbre_out, S_text,
             S_total);

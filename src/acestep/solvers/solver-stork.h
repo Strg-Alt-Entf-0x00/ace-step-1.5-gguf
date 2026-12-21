@@ -227,15 +227,11 @@ static bool _rock4_substep(float *       xt_out,
     float * Y_base = Y_j_1.data();
 
     std::vector<float> F1(n), F2(n), F3(n), F4(n);
-    std::vector<float> Y_finish(n);
 
     // Stage 1.
     float fpa0  = -dt * (float) STORK4_FPA[mz][0];
     float diff1 = ci1 - t_curr;
     _stork_taylor_approx(F1.data(), deriv_order, diff1, vt, dv, d2v, n);
-    for (int i = 0; i < n; i++) {
-        Y_finish[i] = Y_base[i] + fpa0 * F1[i];
-    }
 
     // Stage 2.
     float ci2_f = ci1 + fpa0;
@@ -243,9 +239,6 @@ static bool _rock4_substep(float *       xt_out,
     float fpa2  = -dt * (float) STORK4_FPA[mz][2];
     float diff2 = ci2_f - t_curr;
     _stork_taylor_approx(F2.data(), deriv_order, diff2, vt, dv, d2v, n);
-    for (int i = 0; i < n; i++) {
-        Y_finish[i] = Y_base[i] + fpa1 * F1[i] + fpa2 * F2[i];
-    }
 
     // Stage 3.
     ci2_f       = ci1 + fpa1 + fpa2;

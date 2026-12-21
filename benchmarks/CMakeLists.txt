@@ -1,5 +1,6 @@
 add_executable(acestep-benchmark benchmark.cpp)
 target_link_libraries(acestep-benchmark PRIVATE acestep::core)
+target_include_directories(acestep-benchmark PRIVATE "${PROJECT_SOURCE_DIR}/src")
 
 if(ACESTEP_USE_CUDA)
     set(ACESTEP_BENCHMARK_BACKEND "cuda")
@@ -27,6 +28,7 @@ target_compile_definitions(acestep-benchmark PRIVATE
     ACESTEP_BENCHMARK_COMPILER="${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION}"
     ACESTEP_BENCHMARK_REVISION="${ACESTEP_BENCHMARK_REVISION}"
     ACESTEP_BENCHMARK_PROFILING=$<BOOL:${ACESTEP_ENABLE_PROFILING}>
+    ACESTEP_ENABLE_PROFILING=$<BOOL:${ACESTEP_ENABLE_PROFILING}>
 )
 
 if(MSVC)

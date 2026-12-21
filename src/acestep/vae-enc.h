@@ -114,6 +114,7 @@ static void vae_enc_load(VAEEncoder * m, const char * path) {
         fprintf(stderr, "[VAE-Enc] FATAL: failed to allocate weight buffer\n");
         exit(1);
     }
+    ggml_backend_buffer_set_usage(m->buf, GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
     fprintf(stderr, "[VAE-Enc] Backend: %s, Weight buffer: %.1f MB\n", ggml_backend_name(m->backend),
             (float) ggml_backend_buffer_get_size(m->buf) / (1024 * 1024));
 
@@ -191,6 +192,8 @@ static int vae_enc_compute(VAEEncoder *  m,
             ggml_backend_sched_reset(m->sched);
             ggml_free(m->graph_ctx);
             free(m->graph_buf);
+            m->graph_ctx = NULL;
+            m->graph_buf = NULL;
         }
 
         size_t ctx_size = ggml_tensor_overhead() * 1024 + ggml_graph_overhead_custom(8192, false);

@@ -22,6 +22,7 @@ struct AceUnderstandParams {
                                // and the two pipelines share one LM instance
     bool         use_fsm;      // constrained decoding
     bool         use_fa;       // flash attention
+    bool         clamp_fp16;   // clamp hidden states for sub-Ampere FP16 overflow safety
     int          vae_chunk;    // latent frames per tile
     int          vae_overlap;  // overlap frames per side
 };

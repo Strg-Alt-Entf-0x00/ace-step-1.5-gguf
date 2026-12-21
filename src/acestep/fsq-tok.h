@@ -152,7 +152,7 @@ static int tok_ggml_encode(TokGGML *     m,
     uint8_t * ctx_buf  = (uint8_t *) malloc(ctx_size);
     if (!ctx_buf) {
         fprintf(stderr, "[FSQ-Tok] OOM allocating graph context (%zu bytes)\n", ctx_size);
-        return false;
+        return -1;
     }
     struct ggml_init_params gparams = { ctx_size, ctx_buf, true };
     struct ggml_context *   ctx     = ggml_init(gparams);

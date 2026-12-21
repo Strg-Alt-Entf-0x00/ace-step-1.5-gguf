@@ -1,0 +1,182 @@
+ACE-Step 1.5 GGUF C++
+Reference Parity and Optimization Audit
+========================================
+
+Purpose
+-------
+This document records the useful engineering knowledge extracted from
+.reference_codes/acestep.cpp before that reference tree is removed. It is a
+project audit, not a claim that every possible optimization in every future
+GGML release has been discovered.
+
+Product boundary
+----------------
+This repository is a reusable C++ inference library intended for CMake/
+FetchContent integration. The required product is the headless engine and its
+stable public API. GUI, WebUI, HTTP server, REST jobs, MP3/WAV codecs, device
+I/O, and application-specific file handling belong in downstream applications.
+
+The public audio boundary remains:
+
+- Input: acestep::AudioBuffer with interleaved stereo float samples and a
+  sample rate.
+- Output: GeneratedAudio with planar stereo float samples and a sample rate.
+
+No file-format dependency is required by the core library.
+
+Already present in the main project
+-----------------------------------
+The comparison found that these reference capabilities are already present in
+our implementation, often with safer or broader code:
+
+- GGUF memory mapping and tensor truncation validation.
+- Native quantized tensor loading and load-time small-tensor conversion.
+- QKV and projection fusion paths.
+- LM, DiT, text encoder, condition encoder, FSQ tokenizer/detokenizer, and VAE.
+- CPU and CUDA backend selection and backend thread configuration.
+- Batched LM/DiT execution and batched CFG support.
+- ModelStore reference counting, strict eviction, keep-loaded behavior,
+  CPU-resident metadata caches, and VRAM accounting.
+- VAE graph storage owned by std::vector instead of manual graph-buffer malloc.
+- Extended request and sampler controls, including solver selection, CFG
+  intervals, repaint controls, velocity normalization, latent controls, and
+  cancellation callbacks.
+- CMake FetchContent integration, install/export rules, CPU/CUDA/Vulkan build
+  options, tests, release E2E hooks, and model matrix tooling.
+- GGUF model downloader for pre-converted weights.
+- Official Python checkpoint downloader for the ACE-Step 1.5 catalog.
+- Safetensors-to-GGUF converter structure for direct LM, DiT, text-encoder,
+  and VAE layouts, including single/sharded files, metadata, tokenizer data,
+  silence latent, and BF16/Q8/Q6/Q5/Q4 modes.
+- Model-dependent tests now skip clearly when optional local weights are absent,
+  which is required for source-only FetchContent consumers.
+- Philox seed reproducibility regression test.
+
+Changes extracted or applied
+----------------------------
+1. LM KV-cache initialization
+   File: src/acestep/qwen3-lm.h
+   The backend KV buffer is cleared once immediately after allocation. This
+   prevents undefined values in unused or masked cache slots and is especially
+   important if padded attention windows or graph reuse are introduced later.
+
+2. Reference-independent validation
+   Files: CMakeLists.txt, tests/run_song_matrix.ps1
+   E2E and matrix validation no longer use a hard-coded audio file below
+   .reference_codes. The caller supplies an existing reference WAV explicitly.
+
+3. Philox coverage
+   File: tests/test_philox.cpp
+   Determinism, finite output, and seed separation are tested locally without
+   the reference project.
+
+Reference capabilities intentionally not copied
+-----------------------------------------------
+These are application/product-shell features and are intentionally outside the
+core FetchContent library:
+
+- ace-server and HTTP REST endpoints.
+- Embedded WebUI and browser assets.
+- MP3 encoder/decoder and WAV file ownership.
+- Microphone, speaker, DAW, and device integration.
+- Reference model registry and automatic UI model selection. The public API
+  intentionally accepts explicit ModelPaths.
+- Reference standalone ace-lm, ace-synth, and ace-understand binaries as
+  mandatory targets. The existing example remains sufficient as a minimal
+  integration sample; downstreams can build their own CLI.
+- Reference neural-codec/latent-file utility as a mandatory target.
+
+Audio decision
+--------------
+Do not add the separate audio-io repository as a core dependency. Its current
+license is source-available and restricts commercial use without a separate
+license. It is Windows-specific and would make a general FetchContent library
+less portable. The reference audio code is MIT/CC0-related, but importing a
+full codec stack would still enlarge the core and impose ownership that the
+host application may already have.
+
+If a future optional example needs file I/O, use a separate opt-in target or
+let the consuming application provide its own audio adapter. Keep AudioBuffer
+codec-neutral.
+
+Measured/current optimization parity
+------------------------------------
+The audit compared the main implementation with the reference loader,
+backend, model store, VAE, LM, DiT, and weight paths. No reference-only
+improvement was found in these areas:
+
+- mmap and weight staging
+- quantized weight residency
+- VAE graph lifetime
+- model eviction/cache policy
+- backend thread setup
+- existing batching and CFG handling
+
+Open performance candidates
+----------------------------
+These are real opportunities observed in the reference, but they require
+benchmarks and targeted tests before implementation:
+
+1. Persistent CUDA graph reuse for LM autoregressive decode.
+   The reference has shape-keyed graph caches and persistent graph arenas.
+   Our current LM path rebuilds temporary graphs. Potential benefit is lower
+   graph construction and kernel-launch overhead, especially for small batch
+   decode. Risk is graph invalidation across batch size, KV length, LM-head
+   slices, and cache layout changes.
+
+2. Persistent graph arenas.
+   Stable ggml tensor/node addresses are an enabler for CUDA graph replay.
+   Arena lifetime must not overlap backend allocations that still reference the
+   graph. Implement only together with a graph-cache benchmark.
+
+3. Direct gallocr allocation for fully supported graphs.
+   The reference can bypass scheduler allocation when every graph operation is
+   supported by the selected backend, while retaining a fallback. Potential
+   benefit is lower allocation/scheduler overhead. Must preserve CPU/CUDA and
+   Vulkan fallbacks.
+
+4. Fixed KV attention windows with padding.
+   Rounding KV lengths to stable windows can improve CUDA graph reuse. It needs
+   explicit KV-buffer initialization, masking validation, and tests for active
+   sequence compaction. Do not implement without numerical regression coverage.
+
+5. CUDA architecture policy.
+   A project-level CMAKE_CUDA_ARCHITECTURES policy could produce smaller/faster
+   deployment-specific builds. Keep a broad default for distributable builds
+   and allow native/local override.
+
+Optimization acceptance rule
+----------------------------
+Every future optimization must record:
+
+- benchmark before/after on CPU and CUDA where applicable
+- model, quantization, compiler, driver, GPU, and build flags
+- wall time, stage times, peak RAM, and peak VRAM
+- fixed-seed output validity and deterministic comparison
+- no NaN/Inf, clipping, silence, or duration regression
+- fallback behavior when the optimized backend is unavailable
+
+Deletion checklist for .reference_codes/acestep.cpp
+----------------------------------------------------
+The main project is ready to remove that reference directory when all of these
+are true:
+
+- models_py download is complete or can be resumed from Hugging Face.
+- models_gguf contains the weights needed for local generation, or the GGUF
+  downloader can recreate them.
+- No source, CMake, test, script, or README path references .reference_codes.
+- The CPU source-only build passes all CTest tests.
+- CUDA build/test and one real model-backed generation have already passed on
+  the target machine.
+- Any user-owned reference WAV needed for E2E testing is stored outside the
+  reference tree and passed explicitly.
+- The official Python repository remains reachable through the downloader, so
+  deleting the local reference checkout does not remove the source checkpoints.
+
+Known limitation
+----------------
+This audit covers the local ACE-Step C++ reference implementation and the
+current main codebase. It does not prove that no future GGML, CUDA driver, or
+model-format optimization exists. CUDA graph reuse is the largest known
+unimplemented performance opportunity and should be treated as a later,
+measured project rather than copied blindly.

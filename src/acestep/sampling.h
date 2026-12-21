@@ -66,58 +66,74 @@ static int sample_top_k_p(float * logits, int V, float temperature, float top_p,
         // tokens already masked to -inf by top_k contribute exp(-inf)=0.
         float max_logit = -INFINITY;
         for (int i = 0; i < V; i++) {
-            if (logits[i] > max_logit) {
+            if (std::isfinite(logits[i]) && logits[i] > max_logit) {
                 max_logit = logits[i];
             }
         }
-        float sum_exp = 0.0f;
-        for (int i = 0; i < V; i++) {
-            sum_exp += expf(logits[i] - max_logit);
-        }
-        float inv_sum = 1.0f / sum_exp;
-
-        // compact only tokens worth sorting. a token at max-16 has relative
-        // probability exp(-16) ~ 1e-7; even 65536 such tokens sum to < 0.7%
-        // of the total mass. since their probabilities come from the full
-        // softmax above, the cumsum reaches the same boundary as vLLM.
-        float cutoff = max_logit - 16.0f;
-        sorted_buf.clear();
-        for (int i = 0; i < V; i++) {
-            if (logits[i] >= cutoff) {
-                float prob = expf(logits[i] - max_logit) * inv_sum;
-                sorted_buf.push_back({ i, prob });
-            } else {
-                logits[i] = -INFINITY;
-            }
-        }
-
-        int K = (int) sorted_buf.size();
-        if (K > 0) {
-            std::sort(sorted_buf.begin(), sorted_buf.end(),
-                      [](const TokenProb & a, const TokenProb & b) { return a.prob > b.prob; });
-
-            // cumsum with full-vocab-normalized probs (shift-right: test before accumulate)
-            float cum = 0.0f;
-            for (int i = 0; i < K; i++) {
-                if (i > 0 && cum >= top_p) {
-                    logits[sorted_buf[i].id] = -INFINITY;
+        if (std::isfinite(max_logit)) {
+            float sum_exp = 0.0f;
+            for (int i = 0; i < V; i++) {
+                if (std::isfinite(logits[i])) {
+                    sum_exp += expf(logits[i] - max_logit);
+                } else {
+                    logits[i] = -INFINITY;
                 }
-                cum += sorted_buf[i].prob;
+            }
+            if (sum_exp > 0.0f && std::isfinite(sum_exp)) {
+                float inv_sum = 1.0f / sum_exp;
+
+                // compact only tokens worth sorting. a token at max-16 has relative
+                // probability exp(-16) ~ 1e-7; even 65536 such tokens sum to < 0.7%
+                // of the total mass. since their probabilities come from the full
+                // softmax above, the cumsum reaches the same boundary as vLLM.
+                float cutoff = max_logit - 16.0f;
+                sorted_buf.clear();
+                for (int i = 0; i < V; i++) {
+                    if (logits[i] >= cutoff) {
+                        float prob = expf(logits[i] - max_logit) * inv_sum;
+                        sorted_buf.push_back({ i, prob });
+                    } else {
+                        logits[i] = -INFINITY;
+                    }
+                }
+
+                int K = (int) sorted_buf.size();
+                if (K > 0) {
+                    std::sort(sorted_buf.begin(), sorted_buf.end(),
+                              [](const TokenProb & a, const TokenProb & b) { return a.prob > b.prob; });
+
+                    // cumsum with full-vocab-normalized probs (shift-right: test before accumulate)
+                    float cum = 0.0f;
+                    for (int i = 0; i < K; i++) {
+                        if (i > 0 && cum >= top_p) {
+                            logits[sorted_buf[i].id] = -INFINITY;
+                        }
+                        cum += sorted_buf[i].prob;
+                    }
+                }
             }
         }
     }
 
     // 4. softmax -> multinomial (only non-masked tokens matter)
     float max_val = -INFINITY;
+    int   best_id = 0;
     for (int i = 0; i < V; i++) {
-        if (logits[i] > max_val) {
+        if (std::isfinite(logits[i]) && logits[i] > max_val) {
             max_val = logits[i];
+            best_id = i;
         }
+    }
+    if (!std::isfinite(max_val)) {
+        return best_id;
     }
     float sum = 0.0f;
     for (int i = 0; i < V; i++) {
-        logits[i] = expf(logits[i] - max_val);
+        logits[i] = std::isfinite(logits[i]) ? expf(logits[i] - max_val) : 0.0f;
         sum += logits[i];
+    }
+    if (!(sum > 0.0f) || !std::isfinite(sum)) {
+        return best_id;
     }
 
     std::uniform_real_distribution<float> dist(0.0f, sum);
@@ -129,22 +145,22 @@ static int sample_top_k_p(float * logits, int V, float temperature, float top_p,
             return i;
         }
     }
-    return 0;
+    return best_id;
 }
 
 // BPE decode (token IDs -> text).
 // Skips audio code tokens, im_start/end. Expands think tags to text.
 static std::string bpe_decode(const BPETokenizer & bpe, const std::vector<int> & ids) {
-    static std::unordered_map<int, uint8_t> byte_dec;
-    static bool                             init = false;
-    if (!init) {
+    static const std::unordered_map<int, uint8_t> byte_dec = [&bpe]() {
+        std::unordered_map<int, uint8_t> table;
+        table.reserve(256);
         for (int b = 0; b < 256; b++) {
             int adv;
-            int cp       = utf8_codepoint(bpe.byte2str[b].c_str(), &adv);
-            byte_dec[cp] = (uint8_t) b;
+            int cp    = utf8_codepoint(bpe.byte2str[b].c_str(), &adv);
+            table[cp] = (uint8_t) b;
         }
-        init = true;
-    }
+        return table;
+    }();
 
     std::string result;
     for (int id : ids) {

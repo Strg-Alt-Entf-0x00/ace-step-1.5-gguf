@@ -393,6 +393,18 @@ static bool gf_get_bool(const GGUFModel & gf, const char * key) {
 // ACE-Step uses ~5 audio codes per second, so context_length / 5 = max duration.
 // Reserve ~500 tokens for prompt overhead (caption, lyrics, metadata).
 // Returns 600 if context_length is not found (fallback to historical default).
+static int gf_max_duration_from_ctx_len(int64_t ctx_len, int prompt_overhead = 500) {
+    if (ctx_len <= 0) {
+        return 600;
+    }
+    int64_t usable = ctx_len - (int64_t) prompt_overhead;
+    int     max_dur = (usable > 0) ? (int) (usable / 5) : 10;
+    if (max_dur < 10) {
+        max_dur = 10;
+    }
+    return max_dur;
+}
+
 static int gf_get_max_duration(const GGUFModel & gf, int prompt_overhead = 500) {
     int64_t idx = gguf_find_key(gf.gguf, "llama.context_length");
     if (idx < 0) {
@@ -400,17 +412,11 @@ static int gf_get_max_duration(const GGUFModel & gf, int prompt_overhead = 500) 
         fprintf(stderr, "[GGUF] INFO: 'llama.context_length' not found; using default max_duration=600s\n");
         return 600;
     }
-    
+
     uint32_t ctx_len = gguf_get_val_u32(gf.gguf, idx);
-    
-    // Convert tokens to seconds: (context_length - prompt_overhead) / 5 tokens_per_second
-    // Clamp to minimum 10 seconds (FSM lower bound)
-    int max_dur = (int)((ctx_len - prompt_overhead) / 5);
-    if (max_dur < 10) {
-        max_dur = 10;
-    }
-    
-    fprintf(stderr, "[GGUF] context_length=%u tokens -> max_duration=%ds (%.1f minutes)\n", 
-            ctx_len, max_dur, (float)max_dur / 60.0f);
+    int      max_dur = gf_max_duration_from_ctx_len((int64_t) ctx_len, prompt_overhead);
+
+    fprintf(stderr, "[GGUF] context_length=%u tokens -> max_duration=%ds (%.1f minutes)\n",
+            ctx_len, max_dur, (float) max_dur / 60.0f);
     return max_dur;
 }

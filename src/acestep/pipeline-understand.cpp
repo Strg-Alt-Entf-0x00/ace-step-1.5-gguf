@@ -12,11 +12,14 @@
 #include "gguf-weights.h"
 #include "metadata-fsm.h"
 #include "model-store.h"
+#include "profile.h"
 #include "prompt.h"
 #include "qwen3-lm.h"
 #include "sampling.h"
 #include "timer.h"
 #include "vae-enc.h"
+
+#include <algorithm>
 
 #include <cmath>
 #include <cstdint>
@@ -48,6 +51,7 @@ void ace_understand_default_params(AceUnderstandParams * p) {
     p->max_batch   = 1;
     p->use_fsm     = true;
     p->use_fa      = true;
+    p->clamp_fp16  = false;
     p->vae_chunk   = 1024;
     p->vae_overlap = 64;
 }
@@ -146,6 +150,7 @@ int ace_understand_generate(AceUnderstand *      ctx,
         fprintf(stderr, "[Understand-VAE] Latents in: %d frames (%.2fs), VAE encode skipped\n", T_25Hz,
                 (float) T_25Hz * 1920.0f / 48000.0f);
     } else {
+        ACESTEP_PROFILE_SCOPE("understand.vae_encode");
         // VAE encode: audio -> latents [T_25Hz, 64]. VAE-Enc lives only for
         // this step: acquire, encode, release so the store can free it before
         // the tokenizer comes in (STRICT) or keep it resident (NEVER).
@@ -194,13 +199,14 @@ int ace_understand_generate(AceUnderstand *      ctx,
     Timer t_tok;
     int   max_codes = (T_25Hz + 4) / 5;
     codes.resize(max_codes);
-    TokGGML * fsq = store_require_fsq_tok(ctx->store, ctx->fsq_tok_key);
-    if (!fsq) {
-        fprintf(stderr, "[Understand-Tok] FATAL: store_require_fsq_tok failed\n");
-        return -1;
-    }
-    int T_5Hz;
+    int T_5Hz = -1;
     {
+        ACESTEP_PROFILE_SCOPE("understand.fsq_tokenize");
+        TokGGML * fsq = store_require_fsq_tok(ctx->store, ctx->fsq_tok_key);
+        if (!fsq) {
+            fprintf(stderr, "[Understand-Tok] FATAL: store_require_fsq_tok failed\n");
+            return -1;
+        }
         ModelHandle fsq_guard(ctx->store, fsq);
         T_5Hz = tok_ggml_encode(fsq, latents.data(), T_25Hz, codes.data(), silence);
     }
@@ -254,11 +260,9 @@ int ace_understand_generate(AceUnderstand *      ctx,
     if (!ctx->params.use_fa) {
         model->use_flash_attn = false;
     }
-    // Master never set clamp_fp16 on the understand LM. Since the store now
-    // shares the LM with pipeline-lm, we must reset it explicitly: without
-    // this, ace-lm running with --clamp-fp16 would leak its clamp state into
-    // the next understand call on the same process.
-    model->clamp_fp16 = false;
+    // Always set clamp_fp16 explicitly because the store shares the LM instance
+    // with pipeline-lm (default false matches upstream, true honors caller flag).
+    model->clamp_fp16 = ctx->params.clamp_fp16;
 
     BPETokenizer * bpe = store_bpe(ctx->store, ctx->params.model_path);
     if (!bpe) {
@@ -266,13 +270,9 @@ int ace_understand_generate(AceUnderstand *      ctx,
         return -1;
     }
 
-    // Read max duration from model's context length metadata
-    GGUFModel gf_inspect = {};
-    int max_dur = 600;  // fallback
-    if (gf_load(&gf_inspect, ctx->params.model_path)) {
-        max_dur = gf_get_max_duration(gf_inspect);
-        gf_close(&gf_inspect);
-    }
+    // Derive max duration from the loaded model's context length metadata
+    // without re-mmapping the multi-gigabyte GGUF file on every call.
+    int max_dur = gf_max_duration_from_ctx_len(model->cfg.native_context_length);
 
     MetadataFSM * fsm_template = nullptr;
     if (ctx->params.use_fsm) {
@@ -300,11 +300,20 @@ int ace_understand_generate(AceUnderstand *      ctx,
     std::vector<int> prompt = build_understand_prompt(*bpe, codes.data(), (int) codes.size());
     fprintf(stderr, "[Understand-Prompt] %zu tokens (%zu codes + framing)\n", prompt.size(), codes.size());
 
+    if ((int) prompt.size() >= model->cfg.max_seq_len) {
+        fprintf(stderr, "[Understand] ERROR: prompt length (%zu) exceeds KV cache capacity (%d)\n",
+                prompt.size(), model->cfg.max_seq_len);
+        return -1;
+    }
+
     // Step 4: prefill
     Timer              t_gen;
     std::vector<float> logits(V);
-    qw3lm_reset_kv(model, 0);
-    qw3lm_forward(model, prompt.data(), (int) prompt.size(), 0, logits.data());
+    {
+        ACESTEP_PROFILE_SCOPE("understand.prefill");
+        qw3lm_reset_kv(model, 0);
+        qw3lm_forward(model, prompt.data(), (int) prompt.size(), 0, logits.data());
+    }
     fprintf(stderr, "[Understand-Prefill] %.0fms, %zu tokens, seed=%u\n", t_gen.ms(), prompt.size(), seed);
 
     // Step 5: autoregressive decode
@@ -314,49 +323,56 @@ int ace_understand_generate(AceUnderstand *      ctx,
     std::mt19937     rng((uint32_t) seed);
     std::vector<int> gen_tokens;
     bool             past_think = false;
-    int              max_tokens = 4096;
+    int              max_tokens = std::min(4096, std::max(0, model->cfg.max_seq_len - (int) prompt.size()));
 
-    for (int step = 0; step < max_tokens; step++) {
-        if (cancel && cancel(cancel_data)) {
-            fprintf(stderr, "[Understand] Cancelled at step %d\n", step);
-            return -1;
-        }
-
-        // After </think>: block audio codes so the LM only generates text
-        if (past_think) {
-            for (int i = AUDIO_CODE_BASE; i < V; i++) {
-                logits[i] = -INFINITY;
+    {
+        ACESTEP_PROFILE_SCOPE("understand.decode");
+        for (int step = 0; step < max_tokens; step++) {
+            if (cancel && cancel(cancel_data)) {
+                fprintf(stderr, "[Understand] Cancelled at step %d\n", step);
+                return -1;
             }
+
+            // After </think>: block audio codes so the LM only generates text
+            if (past_think) {
+                for (int i = AUDIO_CODE_BASE; i < V; i++) {
+                    logits[i] = -INFINITY;
+                }
+            }
+
+            // FSM mask (only active during CoT metadata phase)
+            if (use_fsm && fsm.enabled && !past_think) {
+                fsm.apply_mask(logits.data());
+            }
+
+            int tok = sample_top_k_p(logits.data(), V, temperature, top_p, top_k, rng);
+
+            if (tok == TOKEN_IM_END) {
+                break;
+            }
+
+            // Track FSM state
+            if (use_fsm && fsm.enabled && !past_think) {
+                fsm.update(tok);
+            }
+
+            if (tok == TOKEN_THINK_END) {
+                past_think = true;
+            }
+
+            gen_tokens.push_back(tok);
+
+            if (step + 1 >= max_tokens) {
+                break;
+            }
+
+            // Next token forward
+            qw3lm_forward(model, &tok, 1, 0, logits.data());
         }
-
-        // FSM mask (only active during CoT metadata phase)
-        if (use_fsm && fsm.enabled && !past_think) {
-            fsm.apply_mask(logits.data());
-        }
-
-        int tok = sample_top_k_p(logits.data(), V, temperature, top_p, top_k, rng);
-
-        if (tok == TOKEN_IM_END) {
-            break;
-        }
-
-        // Track FSM state
-        if (use_fsm && fsm.enabled && !past_think) {
-            fsm.update(tok);
-        }
-
-        if (tok == TOKEN_THINK_END) {
-            past_think = true;
-        }
-
-        gen_tokens.push_back(tok);
-
-        // Next token forward
-        qw3lm_forward(model, &tok, 1, 0, logits.data());
     }
 
     fprintf(stderr, "[Understand-Decode] %zu tokens, %.0fms (%.1f tok/s)\n", gen_tokens.size(), t_gen.ms(),
-            (float) gen_tokens.size() / (t_gen.ms() / 1000.0f));
+            (float) gen_tokens.size() / std::max(0.001f, (float) (t_gen.ms() / 1000.0)));
 
     // Step 6: decode tokens to text, parse CoT metadata + lyrics
     std::string text   = bpe_decode(*bpe, gen_tokens);

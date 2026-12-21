@@ -18,7 +18,7 @@ static void solver_sde_step(float *       xt,
                             const float * vt,
                             float         t_curr,
                             float         t_prev,
-                            int           n,
+                            int /*n*/,
                             SolverState & state,
                             SolverModelFn /*model_fn*/,
                             float * /*vt_buf*/) {

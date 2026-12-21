@@ -9,6 +9,7 @@
 //   [Nh, S, D] in math = ne[0]=D, ne[1]=S, ne[2]=Nh in ggml
 
 #include "dit.h"
+#include "logging.h"
 
 #include <cmath>
 
@@ -88,21 +89,27 @@ static struct ggml_tensor * dit_ggml_build_temb(struct ggml_context * ctx,
 
     // sinusoidal embedding: [1] -> [256]
     struct ggml_tensor * sinusoidal = ggml_timestep_embedding(ctx, t_scaled, 256, 10000);
+#if ACESTEP_DEBUG_DUMPS_ENABLED
     {
         char name[64];
         snprintf(name, sizeof(name), "sinusoidal%s", suffix);
         ggml_set_name(sinusoidal, name);
         ggml_set_output(sinusoidal);
     }
+#endif
 
     // linear1 + silu: [256] -> [H]
     struct ggml_tensor * h = dit_ggml_linear_bias(ctx, w->linear_1_w, w->linear_1_b, sinusoidal);
+#if ACESTEP_DEBUG_DUMPS_ENABLED
     {
         char name[64];
         snprintf(name, sizeof(name), "temb_lin1%s", suffix);
         ggml_set_name(h, name);
         ggml_set_output(h);
     }
+#else
+    (void) suffix;
+#endif
 
     h = ggml_silu(ctx, h);
 
@@ -197,12 +204,16 @@ static struct ggml_tensor * dit_ggml_build_self_attn(
     q = ggml_reshape_4d(ctx, q, D, Nh, S, N);
     k = ggml_reshape_4d(ctx, k, D, Nkv, S, N);
 
+#if ACESTEP_DEBUG_DUMPS_ENABLED
     if (layer_idx == 0) {
         ggml_set_name(q, "layer0_q_after_rope");
         ggml_set_output(q);
         ggml_set_name(k, "layer0_k_after_rope");
         ggml_set_output(k);
     }
+#else
+    (void) layer_idx;
+#endif
 
     // 6) Permute for flash_attn_ext: [D, Nh, S, N] -> [D, S, Nh, N]
     q = ggml_permute(ctx, q, 0, 2, 1, 3);
@@ -234,10 +245,12 @@ static struct ggml_tensor * dit_ggml_build_self_attn(
     // Reshape: [D, Nh, S, N] -> [D*Nh, S, N] = [H, S, N]
     attn = ggml_reshape_3d(ctx, attn, Nh * D, S, N);
 
+#if ACESTEP_DEBUG_DUMPS_ENABLED
     if (layer_idx == 0) {
         ggml_set_name(attn, "layer0_attn_out");
         ggml_set_output(attn);
     }
+#endif
 
     // 8) O projection: [Nh*D, S, N] -> [H, S, N]
     struct ggml_tensor * out = dit_ggml_linear(ctx, ly->sa_o_proj, attn);
@@ -404,25 +417,31 @@ static struct ggml_tensor * dit_ggml_build_layer(struct ggml_context * ctx,
     struct ggml_tensor * norm_sa  = dit_ggml_rms_norm_weighted(ctx, hidden, ly->self_attn_norm, c.rms_norm_eps);
     norm_sa                       = dit_ggml_adaln(ctx, norm_sa, scale_sa, shift_sa, m->scalar_one);
 
+#if ACESTEP_DEBUG_DUMPS_ENABLED
     if (layer_idx == 0) {
         ggml_set_name(norm_sa, "layer0_sa_input");
         ggml_set_output(norm_sa);
     }
+#endif
 
-    // sa_mask is pre-selected by the caller (sw+padding for layer_type=0, padding-only for layer_type=1)
+    // sa_mask is pre-selected by the caller (sw+padding for layer_type=0, padding-only or NULL for layer_type=1)
     struct ggml_tensor * sa_out = dit_ggml_build_self_attn(ctx, m, ly, norm_sa, positions, sa_mask, S, N, layer_idx);
 
+#if ACESTEP_DEBUG_DUMPS_ENABLED
     if (layer_idx == 0) {
         ggml_set_name(sa_out, "layer0_sa_output");
         ggml_set_output(sa_out);
     }
+#endif
 
     hidden = dit_ggml_gated_add(ctx, residual, sa_out, gate_sa);
 
+#if ACESTEP_DEBUG_DUMPS_ENABLED
     if (layer_idx == 0) {
         ggml_set_name(hidden, "layer0_after_self_attn");
         ggml_set_output(hidden);
     }
+#endif
 
     // Cross-attention (no gate, simple residual add)
     if (enc) {
@@ -432,10 +451,12 @@ static struct ggml_tensor * dit_ggml_build_layer(struct ggml_context * ctx,
         hidden = ggml_add(ctx, hidden, ca_out);
     }
 
+#if ACESTEP_DEBUG_DUMPS_ENABLED
     if (layer_idx == 0) {
         ggml_set_name(hidden, "layer0_after_cross_attn");
         ggml_set_output(hidden);
     }
+#endif
 
     // FFN with AdaLN + gated residual
     residual                      = hidden;
@@ -469,7 +490,9 @@ static struct ggml_cgraph * dit_ggml_build_graph(DiTGGML *             m,
                                                  int                   enc_S,       // encoder sequence length
                                                  int                   N,           // batch size
                                                  struct ggml_tensor ** p_input,     // [out] input tensor to fill
-                                                 struct ggml_tensor ** p_output) {  // [out] output tensor to read
+                                                 struct ggml_tensor ** p_output,    // [out] output tensor to read
+                                                 bool                  use_sa_mask_pad = true,
+                                                 bool                  use_ca_mask     = true) {
 
     DiTGGMLConfig & c = m->cfg;
     int             S = T / c.patch_size;  // sequence length after patching
@@ -487,12 +510,13 @@ static struct ggml_cgraph * dit_ggml_build_graph(DiTGGML *             m,
     *p_input = input;
 
     // Encoder hidden states: [H_enc, enc_S, N]
-    // H_enc comes from the condition_embedder input dimension (2048 for both 2B and XL).
-    // The condition_embedder projects H_enc -> H (decoder) via cond_emb_w.
+    // Marked input + output so ggml_gallocr keeps it resident across denoising steps
+    // without aliasing its buffer with intermediate activations.
     int                  H_enc      = (int) m->cond_emb_w->ne[0];
     struct ggml_tensor * enc_hidden = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, H_enc, enc_S, N);
     ggml_set_name(enc_hidden, "enc_hidden");
     ggml_set_input(enc_hidden);
+    ggml_set_output(enc_hidden);
 
     // Timesteps: scalars
     struct ggml_tensor * t_val = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, 1);
@@ -504,34 +528,36 @@ static struct ggml_cgraph * dit_ggml_build_graph(DiTGGML *             m,
     ggml_set_input(tr_val);
 
     // Position indices for RoPE: [N*S] with values [0..S-1] repeated N times.
-    // The CUDA rope kernel indexes positions by channel_x = row / ne1 which
-    // linearizes (ne2, ne3) = (S, N). Batch b reads pos[b*S + s], so we must
-    // repeat the sequence for each batch element.
+    // Resident across steps (input + output).
     struct ggml_tensor * positions = ggml_new_tensor_1d(ctx, GGML_TYPE_I32, S * N);
     ggml_set_name(positions, "positions");
     ggml_set_input(positions);
+    ggml_set_output(positions);
 
-    // Attention masks: F16, 4D [ne0, ne1, 1, N].
-    // flash_attn_ext and soft_max_ext both expect [ne0=KV_len, ne1=Q_len, 1, N].
-    // Must be 4D: CUDA flash_attn_mask_to_KV_max offsets by batch*nb[3],
-    // so ne[3] must equal N.
-    //
+    // Attention masks: F16, 4D [ne0, ne1, 1, N], resident across steps (input + output).
     // sa_mask_sw:  [S, S, 1, N]      self-attn, layer_type=0 (sliding window + padding)
-    // sa_mask_pad: [S, S, 1, N]      self-attn, layer_type=1 (full attn, padding only)
-    // ca_mask:     [enc_S, S, 1, N]  cross-attn (encoder padding)
-    //
-    // When all batch elements have the same T, padding is all 0.0 (no-op).
+    // sa_mask_pad: [S, S, 1, N]      self-attn, layer_type=1 (full attn, omitted when unpadded)
+    // ca_mask:     [enc_S, S, 1, N]  cross-attn (omitted when all encoder tokens are valid)
     struct ggml_tensor * sa_mask_sw = ggml_new_tensor_4d(ctx, GGML_TYPE_F16, S, S, 1, N);
     ggml_set_name(sa_mask_sw, "sa_mask_sw");
     ggml_set_input(sa_mask_sw);
+    ggml_set_output(sa_mask_sw);
 
-    struct ggml_tensor * sa_mask_pad = ggml_new_tensor_4d(ctx, GGML_TYPE_F16, S, S, 1, N);
-    ggml_set_name(sa_mask_pad, "sa_mask_pad");
-    ggml_set_input(sa_mask_pad);
+    struct ggml_tensor * sa_mask_pad = NULL;
+    if (use_sa_mask_pad) {
+        sa_mask_pad = ggml_new_tensor_4d(ctx, GGML_TYPE_F16, S, S, 1, N);
+        ggml_set_name(sa_mask_pad, "sa_mask_pad");
+        ggml_set_input(sa_mask_pad);
+        ggml_set_output(sa_mask_pad);
+    }
 
-    struct ggml_tensor * ca_mask = ggml_new_tensor_4d(ctx, GGML_TYPE_F16, enc_S, S, 1, N);
-    ggml_set_name(ca_mask, "ca_mask");
-    ggml_set_input(ca_mask);
+    struct ggml_tensor * ca_mask = NULL;
+    if (use_ca_mask) {
+        ca_mask = ggml_new_tensor_4d(ctx, GGML_TYPE_F16, enc_S, S, 1, N);
+        ggml_set_name(ca_mask, "ca_mask");
+        ggml_set_input(ca_mask);
+        ggml_set_output(ca_mask);
+    }
 
     // 1) Timestep embeddings
     struct ggml_tensor * tproj;
@@ -541,44 +567,56 @@ static struct ggml_cgraph * dit_ggml_build_graph(DiTGGML *             m,
     {
         struct ggml_tensor * tproj_t;
         struct ggml_tensor * temb_t = dit_ggml_build_temb(ctx, &m->time_embed, t_val, &tproj_t, "_t");
+#if ACESTEP_DEBUG_DUMPS_ENABLED
         ggml_set_name(temb_t, "temb_t");
         ggml_set_output(temb_t);
+#endif
 
         struct ggml_tensor * tproj_r;
         // Python passes (t - t_r) to time_embed_r, not t_r directly
         // In turbo mode t = t_r, so input is 0
         struct ggml_tensor * t_diff = ggml_sub(ctx, t_val, tr_val);
         struct ggml_tensor * temb_r = dit_ggml_build_temb(ctx, &m->time_embed_r, t_diff, &tproj_r, "_r");
+#if ACESTEP_DEBUG_DUMPS_ENABLED
         ggml_set_name(temb_r, "temb_r");
         ggml_set_output(temb_r);
+#endif
 
         // combine: temb = temb_t + temb_r [H], tproj = tproj_t + tproj_r [6H]
         temb = ggml_add(ctx, temb_t, temb_r);
+        tproj = ggml_add(ctx, tproj_t, tproj_r);
+#if ACESTEP_DEBUG_DUMPS_ENABLED
         ggml_set_name(temb, "temb");
         ggml_set_output(temb);
-        tproj = ggml_add(ctx, tproj_t, tproj_r);
         ggml_set_name(tproj, "tproj");
         ggml_set_output(tproj);
+#endif
     }
 
     // 2) proj_in: patchify + linear (weight pre-permuted at load time)
-    ggml_set_name(input, "proj_in_input");
+#if ACESTEP_DEBUG_DUMPS_ENABLED
     ggml_set_output(input);
+#endif
     struct ggml_tensor * patched = ggml_reshape_3d(ctx, input, c.in_channels * P, S, N);
     struct ggml_tensor * hidden  = dit_ggml_linear_bias(ctx, m->proj_in_w, m->proj_in_b, patched);
+#if ACESTEP_DEBUG_DUMPS_ENABLED
     ggml_set_name(hidden, "hidden_after_proj_in");
     ggml_set_output(hidden);
+#endif
 
     // 3) Condition embedder: project encoder hidden states
     struct ggml_tensor * enc = dit_ggml_linear_bias(ctx, m->cond_emb_w, m->cond_emb_b, enc_hidden);
+#if ACESTEP_DEBUG_DUMPS_ENABLED
     ggml_set_name(enc, "enc_after_cond_emb");
     ggml_set_output(enc);
+#endif
 
     // 4) Transformer layers
     for (int i = 0; i < c.n_layers; i++) {
-        // layer_type=0 (sliding window): sa_mask_sw, layer_type=1 (full): sa_mask_pad
+        // layer_type=0 (sliding window): sa_mask_sw, layer_type=1 (full): sa_mask_pad (or NULL)
         struct ggml_tensor * sa_mask = (m->layers[i].layer_type == 0) ? sa_mask_sw : sa_mask_pad;
         hidden = dit_ggml_build_layer(ctx, m, i, hidden, tproj, enc, positions, sa_mask, ca_mask, S, enc_S, N);
+#if ACESTEP_DEBUG_DUMPS_ENABLED
         // Debug dumps at key layers: 0, 6, 12, 18, last
         if (i == 0 || i == 6 || i == 12 || i == 18 || i == c.n_layers - 1) {
             char lname[64];
@@ -586,6 +624,7 @@ static struct ggml_cgraph * dit_ggml_build_graph(DiTGGML *             m,
             ggml_set_name(hidden, lname);
             ggml_set_output(hidden);
         }
+#endif
     }
 
     // 5) Output: AdaLN + proj_out

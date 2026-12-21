@@ -1,0 +1,130 @@
+ACE-Step 1.5 GGUF C++
+HOT-Step-CPP Parity and Transfer Audit
+=======================================
+
+Purpose
+-------
+Record generally useful engineering knowledge from the HOT-Step-CPP reference
+before that tree is removed. HOT-Step-CPP mixes ACE-Step-related inference
+with other models, ONNX/TensorRT backends, desktop/server features, plugins,
+and training code. Only transferable library engineering is recorded here.
+
+Product boundary
+----------------
+Our project remains a headless C++ inference library for FetchContent/CMake
+integration. HOT-Step desktop, HTTP, GUI, Node.js, plugin, training, and
+multi-model application code is not part of the required product.
+
+Already present in our project
+-----------------------------
+The main project already contains the strongest relevant patterns:
+
+- mmap-backed GGUF loading with per-tensor bounds/truncation validation
+- quantized weight residency and load-time conversion for small tensors
+- model cache, reference counting, strict eviction, keep-loaded behavior,
+  CPU metadata caches, and VRAM accounting
+- tiled VAE encode/decode with overlap handling and cancellation boundaries
+- explicit std::expected public load/generate/understand failure boundaries
+- fixed-seed generation and descriptive matrix manifests
+- CPU/CUDA/Vulkan CMake options and install/CPack packaging
+- FetchContent-friendly library target
+- optional local model tests that skip clearly when weights are absent
+- explicit AudioBuffer float boundary, keeping codecs outside the core
+
+Transferable knowledge to keep
+------------------------------
+1. CUDA architecture policy
+   HOT-Step explicitly controls CMAKE_CUDA_ARCHITECTURES and distinguishes
+   real SASS from virtual/PTX targets. A future main-project policy should
+   provide broad distributable defaults plus a documented local/native override.
+   Do not copy HOT-Step architecture numbers blindly; validate against the exact
+   fetched GGML and CUDA toolkit used by this project.
+
+2. CUDA fallback flags
+   Some hardware/backend combinations need flash-attention or MMQ fallbacks.
+   Expose ACE-Step-neutral options only after testing, for example a documented
+   way to disable flash attention or force a conservative CUDA path. Do not
+   copy HOT_STEP_* names or assumptions.
+
+3. Model-store observability
+   Useful generic rules are:
+   - report resident module count and approximate bytes
+   - expose eviction events in diagnostics
+   - make policy transitions testable
+   - include every weight-changing parameter in cache identity
+   - return structured conflicts from a reusable library instead of aborting
+   The main ModelKey should only gain fields for transformations ACE-Step
+   actually supports, such as future adapter stacks or merge scales.
+
+4. Persistent graph arenas
+   HOT-Step uses no-allocation graph arenas to keep ggml tensor/node addresses
+   stable for CUDA graph replay. This is a real optimization candidate for
+   repeated same-shape LM/DiT/VAE work, but requires benchmark evidence,
+   bounded arena capacity, explicit reset lifetime, and a fallback path.
+
+5. Audio parser/resampler reference
+   HOT-Step's audio code demonstrates robust RIFF parsing: arbitrary chunk
+   order, odd-byte padding, PCM16/PCM24/float32, WAVE_FORMAT_EXTENSIBLE,
+   mono-to-stereo conversion, and truncation checks. Its polyphase/Kaiser
+   resampler is higher quality than simple linear interpolation. This remains
+   optional because the public engine accepts decoded float AudioBuffer values.
+   If file ingestion is ever added, use these behaviors as requirements, not
+   as an automatic dependency.
+
+6. Model-backed test discipline
+   Keep the existing matrix approach and add, when useful:
+   - fixed seed/model/quantization manifests
+   - CPU versus CUDA comparison checks
+   - VAE tile exact-length tests
+   - model-store eviction/refcount tests
+   - quantization quality/performance reports
+   - staged-package smoke tests
+
+7. Release staging
+   HOT-Step's useful packaging ideas are explicit staging directories, runtime
+   dependency collection, post-build executable checks, static-runtime options,
+   and testing the installed artifact rather than only the build tree. The main
+   project already has install/CPack support; a future release script can add
+   these checks without adopting the desktop packaging system.
+
+Potential follow-up work
+------------------------
+Priority P0:
+- Document project-level CUDA architecture defaults and local override policy.
+- Replace remaining low-level process exits with structured failures where
+  practical, without weakening diagnostics.
+
+Priority P1:
+- Add model-store VRAM metrics and focused eviction/refcount tests.
+- Benchmark persistent graph arenas and CUDA graph replay.
+- Evaluate deterministic polyphase resampling only if audio ingestion becomes
+  part of an optional tool.
+- Add VAE tile boundary and CPU/GPU parity tests.
+
+Priority P2:
+- Add Windows backend dependency diagnostics that distinguish a missing CUDA
+  DLL from a DLL whose dependency chain cannot load.
+- Add staged install/CPack validation around a clean FetchContent consumer.
+
+Do not copy
+-----------
+These are HOT-Step-specific or outside our product boundary:
+
+- desktop/server/WebUI orchestration and HTTP job queues
+- Node.js packaging and browser heap monitoring
+- ONNX Runtime and TensorRT model classes
+- MiniMax-Music3, SuperSep, and unrelated model pipelines
+- VST/plugin integration and application audio device code
+- Lua plugins
+- training graphs, optimizers, LoRA/LoKr trainers, and autodiff patches
+- HOT-Step's vendored GGML fork and patch replay workflow
+- HOT-Step's MP3/codec integration into the core
+- abort/exit behavior for normal reusable-library resource conflicts
+
+Deletion status
+---------------
+No required HOT-Step source file has been identified for the current
+FetchContent library. The transferable knowledge is stored here. Before
+removing the HOT-Step tree, retain only any user-owned model or audio assets
+that are intentionally needed for external validation; do not treat the HOT
+source tree as a runtime dependency.

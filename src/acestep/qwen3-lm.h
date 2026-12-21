@@ -3,7 +3,9 @@
 // Loads from GGUF, supports prefill + decode, tied lm_head
 #pragma once
 
+#include "graph-arena.h"
 #include "qwen3-enc.h"  // Qwen3Layer, Qwen3Config, layer build helpers
+#include "static-graph.h"
 
 #include <cmath>
 #include <cstdio>
@@ -23,12 +25,54 @@ struct Qwen3LMConfig {
     float rope_theta;
     float rms_norm_eps;
     bool  tie_embeddings;
-    int   max_seq_len;  // KV cache capacity
+    int   max_seq_len;            // KV cache capacity
+    int   native_context_length;  // llama.context_length from GGUF (0 = absent)
 };
 
 // KV cache set (one per CFG path: conditional + unconditional)
 #define QW3LM_MAX_KV_SETS 32  // batch N * 2 (cond + uncond CFG)
 #define QW3LM_MAX_LAYERS  64
+#define QW3LM_GRAPH_NODES 16384
+
+// Cached single-sequence decode graph (n_tokens == 1): built once per
+// (n_kv_pad, kv_set) and replayed via StaticGraph without rebuilding or
+// re-allocating on every token.
+struct Qw3lmDecodeGraphCache {
+    StaticGraph          graph         = {};
+    struct ggml_cgraph * gf            = nullptr;
+    struct ggml_tensor * token_ids_t   = nullptr;
+    struct ggml_tensor * positions     = nullptr;
+    struct ggml_tensor * kv_rows       = nullptr;
+    struct ggml_tensor * mask          = nullptr;
+    struct ggml_tensor * lgt           = nullptr;
+    int                  key_n_kv_pad  = 0;
+    int                  key_kv_set    = -1;
+    bool                 built         = false;
+    std::vector<uint16_t> mask_data;
+};
+
+// Cached batched decode graph: built once per (n_kv_pad, N, s0, lm_offset, lm_count)
+// and replayed via StaticGraph. Stable node addresses inside arena_batch + 256-padded
+// KV window let GGML CUDA Graphs replay captured executables in place.
+struct Qw3lmBatchGraphCache {
+    StaticGraph           graph         = {};
+    struct ggml_cgraph *  gf            = nullptr;
+    struct ggml_tensor *  token_ids_t   = nullptr;
+    struct ggml_tensor *  positions     = nullptr;
+    struct ggml_tensor *  kv_rows       = nullptr;
+    struct ggml_tensor *  attn_mask     = nullptr;
+    struct ggml_tensor *  lgt           = nullptr;
+    int                   out_V         = 0;
+    int                   key_n_kv_pad  = 0;
+    int                   key_N         = 0;
+    int                   key_s0        = -1;
+    int                   key_lm_offset = 0;
+    int                   key_lm_count  = 0;
+    bool                  built         = false;
+    std::vector<int>      pos_data;
+    std::vector<int64_t>  rows_data;
+    std::vector<uint16_t> mask_data;
+};
 
 struct Qwen3LM {
     Qwen3LMConfig cfg;
@@ -51,6 +95,13 @@ struct Qwen3LM {
     ggml_backend_sched_t sched;
     bool                 use_flash_attn;
     bool                 clamp_fp16;  // clamp hidden state on sub-Ampere CUDA (FP16 accumulation overflow)
+
+    // Persistent graph arenas and cached static decode graphs
+    GraphArena            arena_prefill;
+    GraphArena            arena_decode;
+    GraphArena            arena_batch;
+    Qw3lmDecodeGraphCache decode_graph;
+    Qw3lmBatchGraphCache  batch_graph;
 
     // KV cache: per-set, per-layer [D, max_seq, Nkv] f16
     struct ggml_context * kv_ctx;
@@ -135,7 +186,14 @@ static Qwen3LMConfig qw3lm_load_config(const GGUFModel & gf) {
         /*rms_norm_eps*/ 1e-6f,
         /*tie_embeddings*/ true,
         /*max_seq_len*/ 8192,
+        /*native_context_length*/ 0,
     };
+
+    const uint32_t gguf_ctx_len = gf_get_u32(gf, "llama.context_length");
+    if (gguf_ctx_len > 0) {
+        c.native_context_length = (int) gguf_ctx_len;
+        c.max_seq_len           = (int) gguf_ctx_len;
+    }
 
     const char * j = gf_get_str(gf, "acestep.config_json");
     if (!j || !j[0]) {
@@ -154,8 +212,8 @@ static Qwen3LMConfig qw3lm_load_config(const GGUFModel & gf) {
     c.rms_norm_eps      = qw3lm_json_float(j, "rms_norm_eps", c.rms_norm_eps);
     c.tie_embeddings    = qw3lm_json_bool(j, "tie_word_embeddings", c.tie_embeddings);
 
-    fprintf(stderr, "[LM-Config] %dL, H=%d, V=%d, Nh=%d, Nkv=%d, D=%d, tied=%d\n", c.n_layers, c.hidden_size,
-            c.vocab_size, c.n_heads, c.n_kv_heads, c.head_dim, c.tie_embeddings);
+    fprintf(stderr, "[LM-Config] %dL, H=%d, V=%d, Nh=%d, Nkv=%d, D=%d, tied=%d, ctx=%d\n", c.n_layers, c.hidden_size,
+            c.vocab_size, c.n_heads, c.n_kv_heads, c.head_dim, c.tie_embeddings, c.max_seq_len);
     return c;
 }
 
@@ -164,19 +222,23 @@ static void qw3lm_init_backend(Qwen3LM * m) {
     BackendPair bp    = backend_init("LM");
     m->backend        = bp.backend;
     m->cpu_backend    = bp.cpu_backend;
-    m->sched          = backend_sched_new(bp, 8192);
+    m->sched          = backend_sched_new(bp, QW3LM_GRAPH_NODES);
     m->use_flash_attn = bp.has_gpu;
     m->clamp_fp16     = false;
 }
 
 // Allocate KV cache
-static void qw3lm_alloc_kv_cache(Qwen3LM * m, int n_sets) {
+static bool qw3lm_alloc_kv_cache(Qwen3LM * m, int n_sets) {
     const Qwen3LMConfig & c   = m->cfg;
     int                   D   = c.head_dim;
     int                   Nkv = c.n_kv_heads;
     int                   L   = c.n_layers;
     int                   S   = c.max_seq_len;
 
+    if (n_sets > QW3LM_MAX_KV_SETS) {
+        fprintf(stderr, "[LM-KV] FATAL: n_sets %d > max %d\n", n_sets, QW3LM_MAX_KV_SETS);
+        return false;
+    }
     m->n_kv_sets = n_sets;
 
     // 4D tensors [D, S, Nkv, n_sets] + 3D views [D, S, Nkv] per set
@@ -184,6 +246,10 @@ static void qw3lm_alloc_kv_cache(Qwen3LM * m, int n_sets) {
     size_t                  ctx_size  = (size_t) n_tensors * ggml_tensor_overhead() + 1024;
     struct ggml_init_params gp        = { ctx_size, NULL, true };
     m->kv_ctx                         = ggml_init(gp);
+    if (!m->kv_ctx) {
+        fprintf(stderr, "[LM-KV] FATAL: failed to init KV context\n");
+        return false;
+    }
 
     for (int l = 0; l < L; l++) {
         // 4D batched tensors (allocated by backend)
@@ -195,7 +261,7 @@ static void qw3lm_alloc_kv_cache(Qwen3LM * m, int n_sets) {
         snprintf(name, sizeof(name), "kv_v4_%d", l);
         ggml_set_name(m->kv_v4[l], name);
 
-        // 3D views per set (backward compat for prefill/copy_kv)
+        // 3D views per set (for prefill, single-seq decode, and copy_kv)
         for (int s = 0; s < n_sets; s++) {
             size_t off = (size_t) s * D * S * Nkv * ggml_type_size(GGML_TYPE_F16);
             m->kv_k[s][l] =
@@ -211,19 +277,22 @@ static void qw3lm_alloc_kv_cache(Qwen3LM * m, int n_sets) {
     m->kv_buf = ggml_backend_alloc_ctx_tensors(m->kv_ctx, m->backend);
     if (!m->kv_buf) {
         fprintf(stderr, "[LM-KV] FATAL: failed to allocate KV cache\n");
-        exit(1);
+        ggml_free(m->kv_ctx);
+        m->kv_ctx = nullptr;
+        return false;
     }
     ggml_backend_buffer_clear(m->kv_buf, 0);
 
     size_t kv_bytes = (size_t) n_sets * L * 2 * D * S * Nkv * ggml_type_size(GGML_TYPE_F16);
     fprintf(stderr, "[LM-KV] Allocated %d sets x %d layers (4D batched), %.1f MB\n", n_sets, L,
             (float) kv_bytes / (1024 * 1024));
+    return true;
 }
 
 // Clear KV cache for a given set
 static void qw3lm_reset_kv(Qwen3LM * m, int kv_set) {
     m->kv_pos[kv_set] = 0;
-    // No need to zero memory: kv_pos tracks valid range
+    // No need to zero memory: kv_pos tracks valid range and mask kills tail
 }
 
 // Copy KV cache from one set to another (for batched prefill sharing)
@@ -235,6 +304,8 @@ static void qw3lm_copy_kv(Qwen3LM * m, int src, int dst) {
     m->kv_pos[dst] = m->kv_pos[src];
 }
 
+static void qw3lm_free(Qwen3LM * m);
+
 // Load model weights from GGUF
 static bool qw3lm_load(Qwen3LM * m, const char * gguf_path, int max_seq_len, int n_kv_sets) {
     *m = {};
@@ -244,6 +315,7 @@ static bool qw3lm_load(Qwen3LM * m, const char * gguf_path, int max_seq_len, int
     GGUFModel gf;
     if (!gf_load(&gf, gguf_path)) {
         fprintf(stderr, "[LM-Load] FATAL: cannot load %s\n", gguf_path);
+        qw3lm_free(m);
         return false;
     }
 
@@ -253,9 +325,10 @@ static bool qw3lm_load(Qwen3LM * m, const char * gguf_path, int max_seq_len, int
     }
     const Qwen3LMConfig & c = m->cfg;
 
-    if (c.n_layers > QW3LM_MAX_LAYERS) {
-        fprintf(stderr, "[LM-Load] FATAL: %d layers > max %d\n", c.n_layers, QW3LM_MAX_LAYERS);
+    if (c.n_layers <= 0 || c.n_layers > QW3LM_MAX_LAYERS) {
+        fprintf(stderr, "[LM-Load] FATAL: invalid layers %d (max %d)\n", c.n_layers, QW3LM_MAX_LAYERS);
         gf_close(&gf);
+        qw3lm_free(m);
         return false;
     }
 
@@ -272,11 +345,27 @@ static bool qw3lm_load(Qwen3LM * m, const char * gguf_path, int max_seq_len, int
         qwen3_load_layer(&m->wctx, gf, &m->layers[i], prefix, i);
     }
 
-    wctx_alloc(&m->wctx, m->backend);
+    if (!wctx_alloc(&m->wctx, m->backend)) {
+        fprintf(stderr, "[LM-Load] FATAL: failed to allocate model weights\n");
+        gf_close(&gf);
+        qw3lm_free(m);
+        return false;
+    }
     gf_close(&gf);
 
     // KV cache
-    qw3lm_alloc_kv_cache(m, n_kv_sets > 0 ? n_kv_sets : 1);
+    if (!qw3lm_alloc_kv_cache(m, n_kv_sets > 0 ? n_kv_sets : 1)) {
+        qw3lm_free(m);
+        return false;
+    }
+
+    // Persistent graph arenas for stable node addresses across decode steps
+    if (!graph_arena_init(&m->arena_prefill, QW3LM_GRAPH_NODES) ||
+        !graph_arena_init(&m->arena_decode, QW3LM_GRAPH_NODES) ||
+        !graph_arena_init(&m->arena_batch, QW3LM_GRAPH_NODES)) {
+        qw3lm_free(m);
+        return false;
+    }
 
     return true;
 }
@@ -319,8 +408,8 @@ static bool qw3lm_build_partial_head(Qwen3LM * m, int lm_offset) {
     return true;
 }
 
-// Build self-attention with KV cache write + read
-// x: [H, n_tokens], positions: [n_tokens], mask: [kv_len, n_tokens] or NULL
+// Build self-attention with data-driven ggml_set_rows KV cache write + padded read.
+// x: [H, n_tokens], positions: [n_tokens], mask: [n_kv_pad, n_tokens], kv_rows: [n_tokens] i64
 static struct ggml_tensor * qw3lm_build_attn(struct ggml_context * ctx,
                                              struct ggml_cgraph *  gf,
                                              const Qwen3LMConfig & c,
@@ -328,10 +417,10 @@ static struct ggml_tensor * qw3lm_build_attn(struct ggml_context * ctx,
                                              struct ggml_tensor *  x,
                                              struct ggml_tensor *  positions,
                                              struct ggml_tensor *  mask,
+                                             struct ggml_tensor *  kv_rows,  // [n_tokens] i64
                                              struct ggml_tensor *  cache_k,  // [D, max_seq, Nkv] f16
                                              struct ggml_tensor *  cache_v,  // [D, max_seq, Nkv] f16
-                                             int                   kv_pos,
-                                             int                   kv_len,
+                                             int                   n_kv_pad,
                                              int                   n_tokens,
                                              bool                  use_flash_attn = true,
                                              bool                  clamp_fp16     = false) {
@@ -375,14 +464,18 @@ static struct ggml_tensor * qw3lm_build_attn(struct ggml_context * ctx,
     q = ggml_rope_ext(ctx, q, positions, NULL, D, 2, 0, c.rope_theta, 1.0f, 0.0f, 1.0f, 0.0f, 0.0f);
     k = ggml_rope_ext(ctx, k, positions, NULL, D, 2, 0, c.rope_theta, 1.0f, 0.0f, 1.0f, 0.0f, 0.0f);
 
-    // Permute for flash_attn: [D, X, S] -> [D, S, X]
-    q = ggml_permute(ctx, q, 0, 2, 1, 3);  // [D, S, Nh]
-    k = ggml_permute(ctx, k, 0, 2, 1, 3);  // [D, S, Nkv]
-    v = ggml_permute(ctx, v, 0, 2, 1, 3);  // [D, S, Nkv]
-
-    // Make contiguous for cpy to f16 cache
-    k = ggml_cont(ctx, k);
-    v = ggml_cont(ctx, v);
+    // Permute for KV cache / attention: [D, X, S] -> [D, S, X]
+    // For S==1 (single-token decode), [D, X, 1] and [D, 1, X] share identical
+    // contiguous memory, so reshape avoids an unnecessary permute + cont copy!
+    if (S == 1) {
+        q = ggml_reshape_3d(ctx, q, D, 1, Nh);
+        k = ggml_reshape_3d(ctx, k, D, 1, Nkv);
+        v = ggml_reshape_3d(ctx, v, D, 1, Nkv);
+    } else {
+        q = ggml_permute(ctx, q, 0, 2, 1, 3);  // [D, S, Nh]
+        k = ggml_cont(ctx, ggml_permute(ctx, k, 0, 2, 1, 3));  // [D, S, Nkv]
+        v = ggml_cont(ctx, ggml_permute(ctx, v, 0, 2, 1, 3));  // [D, S, Nkv]
+    }
 
     // Clamp V before F16 cast: sub-Ampere tensor cores accumulate in FP16,
     // V projection can overflow to inf which corrupts all subsequent attention
@@ -390,21 +483,17 @@ static struct ggml_tensor * qw3lm_build_attn(struct ggml_context * ctx,
         v = ggml_clamp(ctx, v, -65504.0f, 65504.0f);
     }
 
-    // Write K,V to cache at kv_pos
+    // Write K,V to cache at data-driven row indices kv_rows ([S] i64, broadcast across Nkv)
     // Cache layout: [D, max_seq, Nkv] f16
     size_t nb1 = (size_t) D * ggml_type_size(GGML_TYPE_F16);
     size_t nb2 = (size_t) D * c.max_seq_len * ggml_type_size(GGML_TYPE_F16);
-    size_t off = (size_t) kv_pos * nb1;
 
-    struct ggml_tensor * k_dst = ggml_view_3d(ctx, cache_k, D, S, Nkv, nb1, nb2, off);
-    struct ggml_tensor * v_dst = ggml_view_3d(ctx, cache_v, D, S, Nkv, nb1, nb2, off);
+    ggml_build_forward_expand(gf, ggml_set_rows(ctx, cache_k, k, kv_rows));
+    ggml_build_forward_expand(gf, ggml_set_rows(ctx, cache_v, v, kv_rows));
 
-    ggml_build_forward_expand(gf, ggml_cpy(ctx, k, k_dst));
-    ggml_build_forward_expand(gf, ggml_cpy(ctx, v, v_dst));
-
-    // Read full KV from cache [0..kv_len]
-    struct ggml_tensor * k_full = ggml_view_3d(ctx, cache_k, D, kv_len, Nkv, nb1, nb2, 0);
-    struct ggml_tensor * v_full = ggml_view_3d(ctx, cache_v, D, kv_len, Nkv, nb1, nb2, 0);
+    // Read padded [0, n_kv_pad) window from cache; mask suppresses padded tail
+    struct ggml_tensor * k_full = ggml_view_3d(ctx, cache_k, D, n_kv_pad, Nkv, nb1, nb2, 0);
+    struct ggml_tensor * v_full = ggml_view_3d(ctx, cache_v, D, n_kv_pad, Nkv, nb1, nb2, 0);
 
     // Attention (flash or F32 manual fallback)
     float                scale = 1.0f / sqrtf((float) D);
@@ -434,29 +523,136 @@ static void qw3lm_forward(Qwen3LM * m, const int * token_ids, int n_tokens, int 
         return;
     }
 
-    // Graph context (generous fixed allocation)
-    size_t                  ctx_size = (size_t) 16384 * ggml_tensor_overhead() + ggml_graph_overhead();
-    struct ggml_init_params gp       = { ctx_size, NULL, true };
-    struct ggml_context *   ctx      = ggml_init(gp);
-    struct ggml_cgraph *    gf       = ggml_new_graph_custom(ctx, 16384, false);
+    // Attention window rounded up to 256 and clamped to the cache size:
+    // fixed shapes over spans of 256 decode steps keep the StaticGraph and
+    // CUDA graph executable hot without rebuilding.
+    const int kv_pad_raw = (int) GGML_PAD(kv_len, 256);
+    const int n_kv_pad   = kv_pad_raw < c.max_seq_len ? kv_pad_raw : c.max_seq_len;
+
+    if (n_tokens == 1) {
+        // Cached single-token decode path (used by Phase 1 metadata/lyrics & understand)
+        const bool need_build = !m->decode_graph.built || m->decode_graph.key_n_kv_pad != n_kv_pad ||
+                                m->decode_graph.key_kv_set != kv_set;
+        if (need_build) {
+            if (m->batch_graph.graph.sched_allocated) {
+                static_graph_release(&m->batch_graph.graph, m->sched);
+                m->batch_graph.built = false;
+            }
+            static_graph_release(&m->decode_graph.graph, m->sched);
+            m->decode_graph.built = false;
+
+            struct ggml_context * ctx = graph_arena_begin(&m->arena_decode);
+            struct ggml_cgraph *  gf  = ggml_new_graph_custom(ctx, QW3LM_GRAPH_NODES, false);
+
+            struct ggml_tensor * positions = ggml_new_tensor_1d(ctx, GGML_TYPE_I32, 1);
+            ggml_set_name(positions, "positions");
+            ggml_set_input(positions);
+
+            struct ggml_tensor * mask = ggml_new_tensor_2d(ctx, GGML_TYPE_F16, n_kv_pad, 1);
+            ggml_set_name(mask, "causal_mask");
+            ggml_set_input(mask);
+
+            struct ggml_tensor * token_ids_t = ggml_new_tensor_1d(ctx, GGML_TYPE_I32, 1);
+            ggml_set_name(token_ids_t, "token_ids");
+            ggml_set_input(token_ids_t);
+
+            struct ggml_tensor * kv_rows = ggml_new_tensor_1d(ctx, GGML_TYPE_I64, 1);
+            ggml_set_name(kv_rows, "kv_rows");
+            ggml_set_input(kv_rows);
+
+            struct ggml_tensor * hidden = ggml_get_rows(ctx, m->embed_tokens, token_ids_t);
+
+            for (int l = 0; l < c.n_layers; l++) {
+                Qwen3Layer * ly = &m->layers[l];
+
+                struct ggml_tensor * norm = qwen3_rms_norm(ctx, hidden, ly->input_layernorm, c.rms_norm_eps);
+                struct ggml_tensor * attn =
+                    qw3lm_build_attn(ctx, gf, c, ly, norm, positions, mask, kv_rows, m->kv_k[kv_set][l],
+                                     m->kv_v[kv_set][l], n_kv_pad, 1, m->use_flash_attn, m->clamp_fp16);
+                hidden = ggml_add(ctx, hidden, attn);
+                if (m->clamp_fp16) {
+                    hidden = ggml_clamp(ctx, hidden, -65504.0f, 65504.0f);
+                }
+
+                norm                     = qwen3_rms_norm(ctx, hidden, ly->post_attn_layernorm, c.rms_norm_eps);
+                struct ggml_tensor * mlp = qwen3_build_mlp(ctx, ly, norm, 1);
+                hidden                   = ggml_add(ctx, hidden, mlp);
+                if (m->clamp_fp16) {
+                    hidden = ggml_clamp(ctx, hidden, -65504.0f, 65504.0f);
+                }
+            }
+
+            hidden                    = qwen3_rms_norm(ctx, hidden, m->final_norm, c.rms_norm_eps);
+            struct ggml_tensor * lgt  = ggml_mul_mat(ctx, m->embed_tokens, hidden);
+            ggml_set_name(lgt, "logits");
+            ggml_set_output(lgt);
+            ggml_build_forward_expand(gf, lgt);
+
+            if (!static_graph_alloc(&m->decode_graph.graph, m->backend, m->sched, gf)) {
+                fprintf(stderr, "[LM] FATAL: failed to allocate graph (decode, kv_pad=%d)\n", n_kv_pad);
+                exit(1);
+            }
+
+            m->decode_graph.gf           = gf;
+            m->decode_graph.token_ids_t  = token_ids_t;
+            m->decode_graph.positions    = positions;
+            m->decode_graph.kv_rows      = kv_rows;
+            m->decode_graph.mask         = mask;
+            m->decode_graph.lgt          = lgt;
+            m->decode_graph.key_n_kv_pad = n_kv_pad;
+            m->decode_graph.key_kv_set   = kv_set;
+            m->decode_graph.mask_data.resize((size_t) n_kv_pad);
+            m->decode_graph.built        = true;
+        }
+
+        const int64_t row_idx = (int64_t) kv_pos;
+        ggml_backend_tensor_set(m->decode_graph.token_ids_t, token_ids, 0, sizeof(int));
+        ggml_backend_tensor_set(m->decode_graph.positions, &kv_pos, 0, sizeof(int));
+        ggml_backend_tensor_set(m->decode_graph.kv_rows, &row_idx, 0, sizeof(int64_t));
+
+        for (int j = 0; j < n_kv_pad; j++) {
+            m->decode_graph.mask_data[(size_t) j] = ggml_fp32_to_fp16((j <= kv_pos) ? 0.0f : -INFINITY);
+        }
+        ggml_backend_tensor_set(m->decode_graph.mask, m->decode_graph.mask_data.data(), 0,
+                                (size_t) n_kv_pad * sizeof(uint16_t));
+
+        static_graph_compute(&m->decode_graph.graph, m->backend, m->sched, m->decode_graph.gf);
+        ggml_backend_tensor_get(m->decode_graph.lgt, logits, 0, (size_t) c.vocab_size * sizeof(float));
+        m->kv_pos[kv_set] += 1;
+        return;
+    }
+
+    // Prefill path (n_tokens > 1): transient StaticGraph released right after compute
+    // so large prefill activation scratch buffers do not stay resident during decode.
+    if (m->decode_graph.graph.sched_allocated) {
+        static_graph_release(&m->decode_graph.graph, m->sched);
+        m->decode_graph.built = false;
+    }
+    if (m->batch_graph.graph.sched_allocated) {
+        static_graph_release(&m->batch_graph.graph, m->sched);
+        m->batch_graph.built = false;
+    }
+
+    struct ggml_context * ctx = graph_arena_begin(&m->arena_prefill);
+    struct ggml_cgraph *  gf  = ggml_new_graph_custom(ctx, QW3LM_GRAPH_NODES, false);
 
     // Inputs
     struct ggml_tensor * positions = ggml_new_tensor_1d(ctx, GGML_TYPE_I32, n_tokens);
     ggml_set_name(positions, "positions");
     ggml_set_input(positions);
 
-    // Causal mask: needed for prefill (n_tokens > 1), not for decode (n_tokens == 1)
-    struct ggml_tensor * mask = NULL;
-    if (n_tokens > 1) {
-        mask = ggml_new_tensor_2d(ctx, GGML_TYPE_F16, kv_len, n_tokens);
-        ggml_set_name(mask, "causal_mask");
-        ggml_set_input(mask);
-    }
+    // Causal mask over the padded window: kills the tail past the causal context.
+    struct ggml_tensor * mask = ggml_new_tensor_2d(ctx, GGML_TYPE_F16, n_kv_pad, n_tokens);
+    ggml_set_name(mask, "causal_mask");
+    ggml_set_input(mask);
 
-    // Embedding via ggml_get_rows (scheduler handles backend fallback)
     struct ggml_tensor * token_ids_t = ggml_new_tensor_1d(ctx, GGML_TYPE_I32, n_tokens);
     ggml_set_name(token_ids_t, "token_ids");
     ggml_set_input(token_ids_t);
+
+    struct ggml_tensor * kv_rows = ggml_new_tensor_1d(ctx, GGML_TYPE_I64, n_tokens);
+    ggml_set_name(kv_rows, "kv_rows");
+    ggml_set_input(kv_rows);
 
     struct ggml_tensor * hidden = ggml_get_rows(ctx, m->embed_tokens, token_ids_t);
 
@@ -469,8 +665,8 @@ static void qw3lm_forward(Qwen3LM * m, const int * token_ids, int n_tokens, int 
 
         // Self-attention with KV cache
         struct ggml_tensor * attn =
-            qw3lm_build_attn(ctx, gf, c, ly, norm, positions, mask, m->kv_k[kv_set][l], m->kv_v[kv_set][l], kv_pos,
-                             kv_len, n_tokens, m->use_flash_attn, m->clamp_fp16);
+            qw3lm_build_attn(ctx, gf, c, ly, norm, positions, mask, kv_rows, m->kv_k[kv_set][l], m->kv_v[kv_set][l],
+                             n_kv_pad, n_tokens, m->use_flash_attn, m->clamp_fp16);
 
         // Residual
         hidden = ggml_add(ctx, hidden, attn);
@@ -491,9 +687,7 @@ static void qw3lm_forward(Qwen3LM * m, const int * token_ids, int n_tokens, int 
     hidden = qwen3_rms_norm(ctx, hidden, m->final_norm, c.rms_norm_eps);
 
     // Extract last token hidden state: [H, n_tokens] -> [H, 1]
-    if (n_tokens > 1) {
-        hidden = ggml_view_1d(ctx, hidden, H, (int64_t) (n_tokens - 1) * H * sizeof(float));
-    }
+    hidden = ggml_view_1d(ctx, hidden, H, (int64_t) (n_tokens - 1) * H * sizeof(float));
 
     // LM head: logits = embed_tokens^T @ hidden -> [V, 1]
     struct ggml_tensor * lgt = ggml_mul_mat(ctx, m->embed_tokens, hidden);
@@ -501,53 +695,54 @@ static void qw3lm_forward(Qwen3LM * m, const int * token_ids, int n_tokens, int 
     ggml_set_output(lgt);
     ggml_build_forward_expand(gf, lgt);
 
-    // Schedule + allocate
-    if (!ggml_backend_sched_alloc_graph(m->sched, gf)) {
+    StaticGraph prefill_graph = {};
+    if (!static_graph_alloc(&prefill_graph, m->backend, m->sched, gf)) {
         fprintf(stderr, "[LM] FATAL: failed to allocate graph (prefill, %d tokens)\n", n_tokens);
         exit(1);
     }
 
-    // Set token IDs
-    ggml_backend_tensor_set(token_ids_t, token_ids, 0, n_tokens * sizeof(int));
+    // Set inputs
+    ggml_backend_tensor_set(token_ids_t, token_ids, 0, (size_t) n_tokens * sizeof(int));
 
     {
-        std::vector<int> pos_data(n_tokens);
+        std::vector<int>     pos_data(n_tokens);
+        std::vector<int64_t> rows_data(n_tokens);
         for (int i = 0; i < n_tokens; i++) {
-            pos_data[i] = kv_pos + i;
+            pos_data[i]  = kv_pos + i;
+            rows_data[i] = (int64_t) (kv_pos + i);
         }
-        ggml_backend_tensor_set(positions, pos_data.data(), 0, n_tokens * sizeof(int));
+        ggml_backend_tensor_set(positions, pos_data.data(), 0, (size_t) n_tokens * sizeof(int));
+        ggml_backend_tensor_set(kv_rows, rows_data.data(), 0, (size_t) n_tokens * sizeof(int64_t));
     }
 
-    if (mask) {
-        // Causal mask: [kv_len, n_tokens]
+    {
+        // Causal mask: [n_kv_pad, n_tokens]
         // Row i (query at position kv_pos+i) can attend to columns [0..kv_pos+i]
-        std::vector<uint16_t> mask_data((size_t) kv_len * n_tokens);
+        std::vector<uint16_t> mask_data((size_t) n_kv_pad * n_tokens);
         for (int i = 0; i < n_tokens; i++) {
             int query_abs_pos = kv_pos + i;
-            for (int j = 0; j < kv_len; j++) {
-                float v                            = (j <= query_abs_pos) ? 0.0f : -INFINITY;
-                mask_data[(size_t) i * kv_len + j] = ggml_fp32_to_fp16(v);
+            for (int j = 0; j < n_kv_pad; j++) {
+                float v                              = (j <= query_abs_pos) ? 0.0f : -INFINITY;
+                mask_data[(size_t) i * n_kv_pad + j] = ggml_fp32_to_fp16(v);
             }
         }
-        ggml_backend_tensor_set(mask, mask_data.data(), 0, (size_t) kv_len * n_tokens * sizeof(uint16_t));
+        ggml_backend_tensor_set(mask, mask_data.data(), 0, (size_t) n_kv_pad * n_tokens * sizeof(uint16_t));
     }
 
     // Compute
-    ggml_backend_sched_graph_compute(m->sched, gf);
+    static_graph_compute(&prefill_graph, m->backend, m->sched, gf);
 
     // Read logits [V]
-    ggml_backend_tensor_get(lgt, logits, 0, c.vocab_size * sizeof(float));
+    ggml_backend_tensor_get(lgt, logits, 0, (size_t) c.vocab_size * sizeof(float));
 
-    // Advance KV position
+    // Advance KV position and release transient prefill scratch
     m->kv_pos[kv_set] += n_tokens;
-
-    ggml_backend_sched_reset(m->sched);
-    ggml_free(ctx);
+    static_graph_release(&prefill_graph, m->sched);
 }
 
 // Batched decode forward: N tokens (1 per sequence), batched weight matmuls.
 // kv_pos per element from m->kv_pos[kv_sets[i]], supports different prompt lengths.
-// kv_sets[N]: which KV set each token uses.
+// kv_sets[N]: which KV set each token uses (must be consecutive: [s0, s0+1, ..., s0+N-1]).
 // logits: [N * out_V] output, N logit vectors concatenated.
 // lm_offset/lm_count: when lm_count>0, project only [lm_offset..lm_offset+lm_count)
 //   of vocab (partial LM head). out_V = lm_count. When 0: full vocab, out_V = V.
@@ -576,210 +771,230 @@ static void qw3lm_forward_batch(Qwen3LM *   m,
         }
     }
 
-    // Graph context (generous fixed allocation, ~6 MB, negligible vs model weights)
-    size_t ctx_size             = (size_t) 16384 * ggml_tensor_overhead() + ggml_graph_overhead_custom(16384, false);
-    struct ggml_init_params gp  = { ctx_size, NULL, true };
-    struct ggml_context *   ctx = ggml_init(gp);
-    struct ggml_cgraph *    gf  = ggml_new_graph_custom(ctx, 16384, false);
+    // Attention window rounded up to 256 and clamped to the cache size:
+    // fixed shapes over spans of 256 decode steps keep the StaticGraph and
+    // CUDA graph executable updatable/replayable in place.
+    const int kv_pad_raw = (int) GGML_PAD(max_kv_len, 256);
+    const int n_kv_pad   = kv_pad_raw < c.max_seq_len ? kv_pad_raw : c.max_seq_len;
 
-    // Embedding via ggml_get_rows (scheduler handles backend fallback)
-    struct ggml_tensor * token_ids_t = ggml_new_tensor_1d(ctx, GGML_TYPE_I32, N);
-    ggml_set_name(token_ids_t, "token_ids");
-    ggml_set_input(token_ids_t);
+    const int  s0         = kv_sets[0];
+    const bool need_build = !m->batch_graph.built || m->batch_graph.key_n_kv_pad != n_kv_pad ||
+                            m->batch_graph.key_N != N || m->batch_graph.key_s0 != s0 ||
+                            m->batch_graph.key_lm_offset != lm_offset || m->batch_graph.key_lm_count != lm_count;
 
-    // Positions: [N], per-element kv_pos
-    struct ggml_tensor * positions = ggml_new_tensor_1d(ctx, GGML_TYPE_I32, N);
-    ggml_set_name(positions, "positions");
-    ggml_set_input(positions);
-
-    // Batched attention mask: [max_kv_len, 1, 1, N] f16
-    // Per-element: 0 for valid KV positions, -inf for padding beyond elem kv_len
-    struct ggml_tensor * attn_mask = ggml_new_tensor_4d(ctx, GGML_TYPE_F16, max_kv_len, 1, 1, N);
-    ggml_set_name(attn_mask, "attn_mask");
-    ggml_set_input(attn_mask);
-
-    struct ggml_tensor * hidden = ggml_get_rows(ctx, m->embed_tokens, token_ids_t);
-
-    for (int l = 0; l < c.n_layers; l++) {
-        Qwen3Layer * ly = &m->layers[l];
-
-        // Pre-attention norm [H, N]
-        struct ggml_tensor * norm = qwen3_rms_norm(ctx, hidden, ly->input_layernorm, c.rms_norm_eps);
-
-        // Batched QKV projections (fused, partial, or separate)
-        struct ggml_tensor *q, *k, *v;
-        int                 q_dim  = Nh * D;
-        int                 kv_dim = Nkv * D;
-        if (ly->qkv) {
-            struct ggml_tensor * qkv = qwen3_linear(ctx, ly->qkv, norm);
-            q                        = ggml_cont(ctx, ggml_view_2d(ctx, qkv, q_dim, N, qkv->nb[1], 0));
-            k = ggml_cont(ctx, ggml_view_2d(ctx, qkv, kv_dim, N, qkv->nb[1], (size_t) q_dim * qkv->nb[0]));
-            v = ggml_cont(ctx, ggml_view_2d(ctx, qkv, kv_dim, N, qkv->nb[1], (size_t) (q_dim + kv_dim) * qkv->nb[0]));
-        } else if (ly->qk) {
-            struct ggml_tensor * qk = qwen3_linear(ctx, ly->qk, norm);
-            q                       = ggml_cont(ctx, ggml_view_2d(ctx, qk, q_dim, N, qk->nb[1], 0));
-            k = ggml_cont(ctx, ggml_view_2d(ctx, qk, kv_dim, N, qk->nb[1], (size_t) q_dim * qk->nb[0]));
-            v = qwen3_linear(ctx, ly->v_proj, norm);
-        } else {
-            q = qwen3_linear(ctx, ly->q_proj, norm);
-            k = qwen3_linear(ctx, ly->k_proj, norm);
-            v = qwen3_linear(ctx, ly->v_proj, norm);
+    if (need_build) {
+        if (m->decode_graph.graph.sched_allocated) {
+            static_graph_release(&m->decode_graph.graph, m->sched);
+            m->decode_graph.built = false;
         }
+        static_graph_release(&m->batch_graph.graph, m->sched);
+        m->batch_graph.built = false;
 
-        // Reshape to heads: [D, Heads, N]
-        q = ggml_reshape_3d(ctx, q, D, Nh, N);
-        k = ggml_reshape_3d(ctx, k, D, Nkv, N);
-        v = ggml_reshape_3d(ctx, v, D, Nkv, N);
+        struct ggml_context * ctx = graph_arena_begin(&m->arena_batch);
+        struct ggml_cgraph *  gf  = ggml_new_graph_custom(ctx, QW3LM_GRAPH_NODES, false);
 
-        // QK-Norm (rms_norm on dim0=D, per head per seq)
-        q = ggml_rms_norm(ctx, q, c.rms_norm_eps);
-        q = ggml_mul(ctx, q, qwen3_f32(ctx, ly->q_norm));
-        k = ggml_rms_norm(ctx, k, c.rms_norm_eps);
-        k = ggml_mul(ctx, k, qwen3_f32(ctx, ly->k_norm));
+        struct ggml_tensor * token_ids_t = ggml_new_tensor_1d(ctx, GGML_TYPE_I32, N);
+        ggml_set_name(token_ids_t, "token_ids");
+        ggml_set_input(token_ids_t);
 
-        // RoPE: positions [N] maps to dim 2 of [D, Heads, N]
-        q = ggml_rope_ext(ctx, q, positions, NULL, D, 2, 0, c.rope_theta, 1.0f, 0.0f, 1.0f, 0.0f, 0.0f);
-        k = ggml_rope_ext(ctx, k, positions, NULL, D, 2, 0, c.rope_theta, 1.0f, 0.0f, 1.0f, 0.0f, 0.0f);
+        struct ggml_tensor * positions = ggml_new_tensor_1d(ctx, GGML_TYPE_I32, N);
+        ggml_set_name(positions, "positions");
+        ggml_set_input(positions);
 
-        // Contiguous for clean slicing
-        q = ggml_cont(ctx, q);
-        k = ggml_cont(ctx, k);
-        v = ggml_cont(ctx, v);
+        struct ggml_tensor * attn_mask = ggml_new_tensor_4d(ctx, GGML_TYPE_F16, n_kv_pad, 1, 1, N);
+        ggml_set_name(attn_mask, "attn_mask");
+        ggml_set_input(attn_mask);
 
-        // Clamp V before F16 cast (sub-Ampere FP16 accumulation overflow)
-        if (m->clamp_fp16) {
-            v = ggml_clamp(ctx, v, -65504.0f, 65504.0f);
-        }
+        // Per-element KV write positions as data: one row per set, broadcast
+        // across the Nkv head dim. Identical topology at every step enables
+        // pure CUDA graph replay across the batched decode loop.
+        struct ggml_tensor * kv_rows = ggml_new_tensor_3d(ctx, GGML_TYPE_I64, 1, 1, N);
+        ggml_set_name(kv_rows, "kv_rows");
+        ggml_set_input(kv_rows);
 
-        // Batched attention with 4D KV cache
-        float scale = 1.0f / sqrtf((float) D);
+        struct ggml_tensor * hidden = ggml_get_rows(ctx, m->embed_tokens, token_ids_t);
 
-        // Per-element: write new K,V to 4D KV cache
-        for (int i = 0; i < N; i++) {
-            int    set         = kv_sets[i];
-            int    elem_kv_pos = m->kv_pos[set];
-            size_t off_4d      = (size_t) set * m->kv_k4[l]->nb[3] + (size_t) elem_kv_pos * m->kv_k4[l]->nb[1];
+        for (int l = 0; l < c.n_layers; l++) {
+            Qwen3Layer * ly = &m->layers[l];
 
-            // Slice new K,V for element i: [D, Nkv, 1] from [D, Nkv, N]
-            struct ggml_tensor * ki = ggml_view_3d(ctx, k, D, Nkv, 1, k->nb[1], k->nb[2], (size_t) i * k->nb[2]);
-            struct ggml_tensor * vi = ggml_view_3d(ctx, v, D, Nkv, 1, v->nb[1], v->nb[2], (size_t) i * v->nb[2]);
+            // Pre-attention norm [H, N]
+            struct ggml_tensor * norm = qwen3_rms_norm(ctx, hidden, ly->input_layernorm, c.rms_norm_eps);
 
-            // Permute [D, Nkv, 1] -> [D, 1, Nkv] for KV cache layout
-            ki = ggml_cont(ctx, ggml_permute(ctx, ki, 0, 2, 1, 3));
-            vi = ggml_cont(ctx, ggml_permute(ctx, vi, 0, 2, 1, 3));
+            // Batched QKV projections (fused, partial, or separate)
+            struct ggml_tensor *q, *k, *v;
+            int                 q_dim  = Nh * D;
+            int                 kv_dim = Nkv * D;
+            if (ly->qkv) {
+                struct ggml_tensor * qkv = qwen3_linear(ctx, ly->qkv, norm);
+                q                        = ggml_cont(ctx, ggml_view_2d(ctx, qkv, q_dim, N, qkv->nb[1], 0));
+                k = ggml_cont(ctx, ggml_view_2d(ctx, qkv, kv_dim, N, qkv->nb[1], (size_t) q_dim * qkv->nb[0]));
+                v = ggml_cont(ctx,
+                              ggml_view_2d(ctx, qkv, kv_dim, N, qkv->nb[1], (size_t) (q_dim + kv_dim) * qkv->nb[0]));
+            } else if (ly->qk) {
+                struct ggml_tensor * qk = qwen3_linear(ctx, ly->qk, norm);
+                q                       = ggml_cont(ctx, ggml_view_2d(ctx, qk, q_dim, N, qk->nb[1], 0));
+                k = ggml_cont(ctx, ggml_view_2d(ctx, qk, kv_dim, N, qk->nb[1], (size_t) q_dim * qk->nb[0]));
+                v = qwen3_linear(ctx, ly->v_proj, norm);
+            } else {
+                q = qwen3_linear(ctx, ly->q_proj, norm);
+                k = qwen3_linear(ctx, ly->k_proj, norm);
+                v = qwen3_linear(ctx, ly->v_proj, norm);
+            }
 
-            // Write to 4D cache at (kv_pos, set)
-            struct ggml_tensor * k_dst =
-                ggml_view_3d(ctx, m->kv_k4[l], D, 1, Nkv, m->kv_k4[l]->nb[1], m->kv_k4[l]->nb[2], off_4d);
-            struct ggml_tensor * v_dst =
-                ggml_view_3d(ctx, m->kv_v4[l], D, 1, Nkv, m->kv_v4[l]->nb[1], m->kv_v4[l]->nb[2], off_4d);
-            ggml_build_forward_expand(gf, ggml_cpy(ctx, ki, k_dst));
-            ggml_build_forward_expand(gf, ggml_cpy(ctx, vi, v_dst));
-        }
+            // Reshape to heads: [D, Heads, N] (already contiguous)
+            q = ggml_reshape_3d(ctx, q, D, Nh, N);
+            k = ggml_reshape_3d(ctx, k, D, Nkv, N);
+            v = ggml_reshape_3d(ctx, v, D, Nkv, N);
 
-        // Q: [D, Nh, N] -> [D, 1, Nh, N] (n_batch=1, ne3=N for batched flash_attn)
-        struct ggml_tensor * q4 = ggml_reshape_4d(ctx, q, D, 1, Nh, N);
+            // QK-Norm (rms_norm on dim0=D, per head per seq)
+            q = ggml_rms_norm(ctx, q, c.rms_norm_eps);
+            q = ggml_mul(ctx, q, qwen3_f32(ctx, ly->q_norm));
+            k = ggml_rms_norm(ctx, k, c.rms_norm_eps);
+            k = ggml_mul(ctx, k, qwen3_f32(ctx, ly->k_norm));
 
-        // Batched KV read: [D, max_kv_len, Nkv, N] view of 4D cache
-        int                  s0 = kv_sets[0];  // sets are always consecutive: [s0, s0+1, ..., s0+N-1]
-        struct ggml_tensor * k_batch =
-            ggml_view_4d(ctx, m->kv_k4[l], D, max_kv_len, Nkv, N, m->kv_k4[l]->nb[1], m->kv_k4[l]->nb[2],
-                         m->kv_k4[l]->nb[3], (size_t) s0 * m->kv_k4[l]->nb[3]);
-        struct ggml_tensor * v_batch =
-            ggml_view_4d(ctx, m->kv_v4[l], D, max_kv_len, Nkv, N, m->kv_v4[l]->nb[1], m->kv_v4[l]->nb[2],
-                         m->kv_v4[l]->nb[3], (size_t) s0 * m->kv_v4[l]->nb[3]);
+            // RoPE: positions [N] maps to dim 2 of [D, Heads, N]
+            // rope_ext outputs a fresh contiguous tensor; v is already contiguous.
+            q = ggml_rope_ext(ctx, q, positions, NULL, D, 2, 0, c.rope_theta, 1.0f, 0.0f, 1.0f, 0.0f, 0.0f);
+            k = ggml_rope_ext(ctx, k, positions, NULL, D, 2, 0, c.rope_theta, 1.0f, 0.0f, 1.0f, 0.0f, 0.0f);
 
-        // Batched attention (flash or F32 manual fallback)
-        struct ggml_tensor * attn_result =
-            m->use_flash_attn ? ggml_flash_attn_ext(ctx, q4, k_batch, v_batch, attn_mask, scale, 0.0f, 0.0f) :
-                                qwen3_attn_f32(ctx, q4, k_batch, v_batch, attn_mask, scale);
-        if (m->use_flash_attn) {
-            ggml_prec_set_acc(attn_result, GGML_PREC_F32);
-        }
+            // Clamp V before F16 cast (sub-Ampere FP16 accumulation overflow)
+            if (m->clamp_fp16) {
+                v = ggml_clamp(ctx, v, -65504.0f, 65504.0f);
+            }
 
-        // Output: [D, Nh, 1, N] -> [Nh*D, N]
-        struct ggml_tensor * attn_cat = ggml_reshape_2d(ctx, attn_result, Nh * D, N);
+            // Batched attention with 4D KV cache
+            float scale = 1.0f / sqrtf((float) D);
 
-        // Batched O proj
-        struct ggml_tensor * attn_out = qwen3_linear(ctx, ly->o_proj, attn_cat);
-        hidden                        = ggml_add(ctx, hidden, attn_out);
-        if (m->clamp_fp16) {
-            hidden = ggml_clamp(ctx, hidden, -65504.0f, 65504.0f);
-        }
+            // Write new K,V to the 4D cache via ggml_set_rows over the N consecutive sets:
+            // dst views [D, max_seq, Nkv, N] at s0, src reshapes [D, Nkv, N] -> [D, 1, Nkv, N],
+            // and kv_rows [1, 1, N] carries one destination row per set, broadcast across Nkv.
+            size_t off_s0 = (size_t) s0 * m->kv_k4[l]->nb[3];
 
-        // Batched FFN
-        norm                     = qwen3_rms_norm(ctx, hidden, ly->post_attn_layernorm, c.rms_norm_eps);
-        struct ggml_tensor * mlp = qwen3_build_mlp(ctx, ly, norm, N);
-        hidden                   = ggml_add(ctx, hidden, mlp);
-        if (m->clamp_fp16) {
-            hidden = ggml_clamp(ctx, hidden, -65504.0f, 65504.0f);
-        }
-    }
+            struct ggml_tensor * k_sets = ggml_view_4d(ctx, m->kv_k4[l], D, c.max_seq_len, Nkv, N, m->kv_k4[l]->nb[1],
+                                                       m->kv_k4[l]->nb[2], m->kv_k4[l]->nb[3], off_s0);
+            struct ggml_tensor * v_sets = ggml_view_4d(ctx, m->kv_v4[l], D, c.max_seq_len, Nkv, N, m->kv_v4[l]->nb[1],
+                                                       m->kv_v4[l]->nb[2], m->kv_v4[l]->nb[3], off_s0);
 
-    // Final norm + LM head
-    hidden                         = qwen3_rms_norm(ctx, hidden, m->final_norm, c.rms_norm_eps);
-    int                  out_V     = (lm_count > 0) ? lm_count : c.vocab_size;
-    struct ggml_tensor * lm_weight = m->embed_tokens;
-    if (lm_count > 0 && m->lm_head_phase2) {
-        // Pre-extracted partial head: contiguous tensor, no view needed
-        lm_weight = m->lm_head_phase2;
-    } else if (lm_count > 0) {
-        // No pre-extracted head available, fall back to full vocab
-        out_V = c.vocab_size;
-    }
-    struct ggml_tensor * lgt = ggml_mul_mat(ctx, lm_weight, hidden);  // [out_V, N]
-    ggml_set_name(lgt, "logits");
-    ggml_set_output(lgt);
-    ggml_build_forward_expand(gf, lgt);
+            struct ggml_tensor * k_new = ggml_reshape_4d(ctx, k, D, 1, Nkv, N);
+            struct ggml_tensor * v_new = ggml_reshape_4d(ctx, v, D, 1, Nkv, N);
 
-    // Allocate
-    if (!ggml_backend_sched_alloc_graph(m->sched, gf)) {
-        fprintf(stderr, "[LM] FATAL: failed to allocate graph (batch decode, N=%d)\n", N);
-        exit(1);
-    }
+            ggml_build_forward_expand(gf, ggml_set_rows(ctx, k_sets, k_new, kv_rows));
+            ggml_build_forward_expand(gf, ggml_set_rows(ctx, v_sets, v_new, kv_rows));
 
-    // Set token IDs
-    ggml_backend_tensor_set(token_ids_t, token_ids, 0, N * sizeof(int));
+            // Q: [D, Nh, N] -> [D, 1, Nh, N] (n_batch=1, ne3=N for batched flash_attn)
+            struct ggml_tensor * q4 = ggml_reshape_4d(ctx, q, D, 1, Nh, N);
 
-    // Positions: per-element kv_pos
-    {
-        std::vector<int> pos_data(N);
-        for (int i = 0; i < N; i++) {
-            pos_data[i] = m->kv_pos[kv_sets[i]];
-        }
-        ggml_backend_tensor_set(positions, pos_data.data(), 0, N * sizeof(int));
-    }
+            // Batched KV read: [D, n_kv_pad, Nkv, N] view of 4D cache
+            struct ggml_tensor * k_batch = ggml_view_4d(ctx, m->kv_k4[l], D, n_kv_pad, Nkv, N, m->kv_k4[l]->nb[1],
+                                                        m->kv_k4[l]->nb[2], m->kv_k4[l]->nb[3], off_s0);
+            struct ggml_tensor * v_batch = ggml_view_4d(ctx, m->kv_v4[l], D, n_kv_pad, Nkv, N, m->kv_v4[l]->nb[1],
+                                                        m->kv_v4[l]->nb[2], m->kv_v4[l]->nb[3], off_s0);
 
-    // Attention mask: [max_kv_len, 1, 1, N] f16
-    // 0.0 for valid KV positions, -inf for padding beyond each element's kv_len
-    {
-        std::vector<uint16_t> mask_data((size_t) max_kv_len * N);
-        for (int i = 0; i < N; i++) {
-            int kvl = m->kv_pos[kv_sets[i]] + 1;  // kv_len after write
-            for (int j = 0; j < max_kv_len; j++) {
-                mask_data[(size_t) i * max_kv_len + j] = ggml_fp32_to_fp16((j < kvl) ? 0.0f : -INFINITY);
+            // Batched attention (flash or F32 manual fallback)
+            struct ggml_tensor * attn_result =
+                m->use_flash_attn ? ggml_flash_attn_ext(ctx, q4, k_batch, v_batch, attn_mask, scale, 0.0f, 0.0f) :
+                                    qwen3_attn_f32(ctx, q4, k_batch, v_batch, attn_mask, scale);
+            if (m->use_flash_attn) {
+                ggml_prec_set_acc(attn_result, GGML_PREC_F32);
+            }
+
+            // Output: [D, Nh, 1, N] -> [Nh*D, N]
+            struct ggml_tensor * attn_cat = ggml_reshape_2d(ctx, attn_result, Nh * D, N);
+
+            // Batched O proj
+            struct ggml_tensor * attn_out = qwen3_linear(ctx, ly->o_proj, attn_cat);
+            hidden                        = ggml_add(ctx, hidden, attn_out);
+            if (m->clamp_fp16) {
+                hidden = ggml_clamp(ctx, hidden, -65504.0f, 65504.0f);
+            }
+
+            // Batched FFN
+            norm                     = qwen3_rms_norm(ctx, hidden, ly->post_attn_layernorm, c.rms_norm_eps);
+            struct ggml_tensor * mlp = qwen3_build_mlp(ctx, ly, norm, N);
+            hidden                   = ggml_add(ctx, hidden, mlp);
+            if (m->clamp_fp16) {
+                hidden = ggml_clamp(ctx, hidden, -65504.0f, 65504.0f);
             }
         }
-        ggml_backend_tensor_set(attn_mask, mask_data.data(), 0, mask_data.size() * sizeof(uint16_t));
+
+        // Final norm + LM head
+        hidden                         = qwen3_rms_norm(ctx, hidden, m->final_norm, c.rms_norm_eps);
+        int                  out_V     = (lm_count > 0) ? lm_count : c.vocab_size;
+        struct ggml_tensor * lm_weight = m->embed_tokens;
+        if (lm_count > 0 && m->lm_head_phase2) {
+            lm_weight = m->lm_head_phase2;
+        } else if (lm_count > 0) {
+            out_V = c.vocab_size;
+        }
+        struct ggml_tensor * lgt = ggml_mul_mat(ctx, lm_weight, hidden);  // [out_V, N]
+        ggml_set_name(lgt, "logits");
+        ggml_set_output(lgt);
+        ggml_build_forward_expand(gf, lgt);
+
+        if (!static_graph_alloc(&m->batch_graph.graph, m->backend, m->sched, gf)) {
+            fprintf(stderr, "[LM] FATAL: failed to allocate graph (batch decode, N=%d)\n", N);
+            exit(1);
+        }
+
+        m->batch_graph.gf            = gf;
+        m->batch_graph.token_ids_t   = token_ids_t;
+        m->batch_graph.positions     = positions;
+        m->batch_graph.kv_rows       = kv_rows;
+        m->batch_graph.attn_mask     = attn_mask;
+        m->batch_graph.lgt           = lgt;
+        m->batch_graph.out_V         = out_V;
+        m->batch_graph.key_n_kv_pad  = n_kv_pad;
+        m->batch_graph.key_N         = N;
+        m->batch_graph.key_s0        = s0;
+        m->batch_graph.key_lm_offset = lm_offset;
+        m->batch_graph.key_lm_count  = lm_count;
+        m->batch_graph.pos_data.resize((size_t) N);
+        m->batch_graph.rows_data.resize((size_t) N);
+        m->batch_graph.mask_data.resize((size_t) n_kv_pad * (size_t) N);
+        m->batch_graph.built = true;
     }
 
+    // Set token IDs, per-element positions, and KV write rows
+    ggml_backend_tensor_set(m->batch_graph.token_ids_t, token_ids, 0, (size_t) N * sizeof(int));
+
+    for (int i = 0; i < N; i++) {
+        m->batch_graph.pos_data[(size_t) i]  = m->kv_pos[kv_sets[i]];
+        m->batch_graph.rows_data[(size_t) i] = (int64_t) m->kv_pos[kv_sets[i]];
+    }
+    ggml_backend_tensor_set(m->batch_graph.positions, m->batch_graph.pos_data.data(), 0, (size_t) N * sizeof(int));
+    ggml_backend_tensor_set(m->batch_graph.kv_rows, m->batch_graph.rows_data.data(), 0, (size_t) N * sizeof(int64_t));
+
+    // Attention mask: [n_kv_pad, 1, 1, N] f16
+    // 0.0 for valid KV positions, -inf past each element's kv_len (padded tail included)
+    for (int i = 0; i < N; i++) {
+        int kvl = m->kv_pos[kv_sets[i]] + 1;  // kv_len after write
+        for (int j = 0; j < n_kv_pad; j++) {
+            m->batch_graph.mask_data[(size_t) i * (size_t) n_kv_pad + (size_t) j] =
+                ggml_fp32_to_fp16((j < kvl) ? 0.0f : -INFINITY);
+        }
+    }
+    ggml_backend_tensor_set(m->batch_graph.attn_mask, m->batch_graph.mask_data.data(), 0,
+                            m->batch_graph.mask_data.size() * sizeof(uint16_t));
+
     // Compute
-    ggml_backend_sched_graph_compute(m->sched, gf);
+    static_graph_compute(&m->batch_graph.graph, m->backend, m->sched, m->batch_graph.gf);
 
     // Read logits [out_V, N]
-    ggml_backend_tensor_get(lgt, logits, 0, (size_t) out_V * N * sizeof(float));
+    ggml_backend_tensor_get(m->batch_graph.lgt, logits, 0, (size_t) m->batch_graph.out_V * (size_t) N * sizeof(float));
 
     // Advance all KV positions
     for (int i = 0; i < N; i++) {
         m->kv_pos[kv_sets[i]]++;
     }
-
-    ggml_backend_sched_reset(m->sched);
-    ggml_free(ctx);
 }
 
 // Free all resources
 static void qw3lm_free(Qwen3LM * m) {
+    static_graph_release(&m->batch_graph.graph, m->sched);
+    static_graph_release(&m->decode_graph.graph, m->sched);
+    graph_arena_free(&m->arena_batch);
+    graph_arena_free(&m->arena_decode);
+    graph_arena_free(&m->arena_prefill);
     if (m->sched) {
         ggml_backend_sched_free(m->sched);
     }

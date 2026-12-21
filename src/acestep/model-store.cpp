@@ -627,7 +627,8 @@ MetadataFSM * store_fsm(ModelStore * s, const char * lm_path, int vocab_size, in
         return nullptr;
     }
     std::lock_guard<std::mutex> lock(s->mtx);
-    std::string                 key = lm_path ? lm_path : "";
+    std::string                 key =
+        std::string(lm_path ? lm_path : "") + "|" + std::to_string(vocab_size) + "|" + std::to_string(max_duration);
     auto                        it  = s->fsm_by_path.find(key);
     if (it != s->fsm_by_path.end()) {
         return static_cast<MetadataFSM *>(it->second.ptr);

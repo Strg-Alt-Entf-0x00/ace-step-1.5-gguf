@@ -15,6 +15,7 @@ extern "C" void acestep_ggml_backend_load_all_once(void);
 #include <cstdlib>
 #include <cstdint>
 #include <cstring>
+#include <mutex>
 #include <thread>
 #include <vector>
 
@@ -31,9 +32,10 @@ struct BackendPair {
     bool           has_gpu;
 };
 
-// Cached backend state (shared across all modules in the same binary)
-static BackendPair g_backend_cache = {};
-static int         g_backend_refs  = 0;
+// Cached backend state (shared across all translation units in the same binary)
+inline BackendPair g_backend_cache = {};
+inline int         g_backend_refs  = 0;
+inline std::mutex  g_backend_mutex;
 
 #ifdef _WIN32
 static int backend_cpu_physical_core_count(void) {
@@ -122,6 +124,7 @@ static ggml_backend_t cpu_backend_new(int n_threads) {
 // label: log prefix, e.g. "DiT", "VAE", "LM"
 // Subsequent calls reuse the same backend (single VMM pool).
 static BackendPair backend_init(const char * label) {
+    std::lock_guard<std::mutex> lock(g_backend_mutex);
     if (g_backend_refs > 0) {
         g_backend_refs++;
         fprintf(stderr, "[Load] %s backend: %s (shared)\n", label, ggml_backend_name(g_backend_cache.backend));
@@ -178,6 +181,7 @@ static BackendPair backend_init(const char * label) {
 
 // Release a backend reference. Frees GPU + CPU backends when refcount hits 0.
 static void backend_release(ggml_backend_t backend, ggml_backend_t cpu_backend) {
+    std::lock_guard<std::mutex> lock(g_backend_mutex);
     if (g_backend_refs <= 0) {
         return;
     }

@@ -13,6 +13,8 @@
 #include "ggml-backend.h"
 #include "ggml.h"
 #include "gguf-weights.h"
+#include "profile.h"
+#include "static-graph.h"
 
 #include <cmath>
 #include <cstdio>
@@ -48,6 +50,7 @@ struct VAEGGML {
     struct ggml_context * weight_ctx;  // holds weight tensor metadata
 
     // Graph cache for tiled decode (avoids rebuild per tile)
+    StaticGraph           static_graph;
     struct ggml_context * graph_ctx;
     std::vector<uint8_t>  graph_buf_storage;  // RAII-managed backing memory for graph_ctx
     uint8_t *             graph_buf;          // non-owning pointer into graph_buf_storage.data()
@@ -245,6 +248,7 @@ static void vae_ggml_load(VAEGGML * m, const char * path) {
         fprintf(stderr, "[VAE] FATAL: failed to allocate weight buffer\n");
         exit(1);
     }
+    ggml_backend_buffer_set_usage(m->buf, GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
     fprintf(stderr, "[VAE] Backend: %s, Weight buffer: %.1f MB\n", ggml_backend_name(m->backend),
             (float) ggml_backend_buffer_get_size(m->buf) / (1024 * 1024));
 
@@ -414,7 +418,7 @@ static int vae_ggml_compute(VAEGGML *     m,
                             int           win_start = 0) {     // offset into latent
 
     if (!m->sched) {
-        BackendPair bp{m->backend, m->cpu_backend};
+        BackendPair bp{ m->backend, m->cpu_backend, m->backend != m->cpu_backend };
         m->sched = backend_sched_new(bp, 8192);
         if (!m->sched) {
             fprintf(stderr, "[VAE] FATAL: failed to recreate decode scheduler\n");
@@ -424,9 +428,11 @@ static int vae_ggml_compute(VAEGGML *     m,
 
     // Build graph only when T_latent changes (cached for tiled decode reuse)
     if (m->graph_T != T_latent) {
+        ACESTEP_PROFILE_SCOPE("vae.graph_build_alloc");
+        static_graph_release(&m->static_graph, m->sched);
         if (m->graph_ctx) {
-            ggml_backend_sched_reset(m->sched);
             ggml_free(m->graph_ctx);
+            m->graph_ctx = nullptr;
             m->graph_buf_storage.clear();
             m->graph_buf = nullptr;
         }
@@ -454,7 +460,7 @@ static int vae_ggml_compute(VAEGGML *     m,
         m->graph = ggml_new_graph_custom(ctx, 8192, false);
         ggml_build_forward_expand(m->graph, m->graph_output);
 
-        if (!ggml_backend_sched_alloc_graph(m->sched, m->graph)) {
+        if (!static_graph_alloc(&m->static_graph, m->backend, m->sched, m->graph)) {
             fprintf(stderr, "[VAE] FATAL: graph alloc failed for T=%d\n", T_latent);
             ggml_free(ctx);
             m->graph_buf_storage.clear();
@@ -466,34 +472,34 @@ static int vae_ggml_compute(VAEGGML *     m,
 
         m->graph_ctx = ctx;
         m->graph_T   = T_latent;
-        fprintf(stderr, "[VAE] Graph: %d nodes, T_latent=%d\n", ggml_graph_n_nodes(m->graph), T_latent);
+        fprintf(stderr, "[VAE] Graph: %d nodes, T_latent=%d (%s)\n", ggml_graph_n_nodes(m->graph), T_latent,
+                m->static_graph.direct ? "direct" : "sched");
     }
 
     // Extract window + transpose: [T, 64] time-major -> ggml [T, 64] channel-major
-    size_t in_size = 64 * T_latent;
+    size_t in_size = (size_t) 64 * T_latent;
     if (m->scratch_in.size() < in_size) {
         m->scratch_in.resize(in_size);
     }
     for (int c = 0; c < 64; c++) {
         for (int t = 0; t < T_latent; t++) {
-            m->scratch_in[c * T_latent + t] = latent[(win_start + t) * 64 + c];
+            m->scratch_in[(size_t) c * T_latent + t] = latent[(size_t) (win_start + t) * 64 + c];
         }
     }
     ggml_backend_tensor_set(m->graph_input, m->scratch_in.data(), 0, in_size * sizeof(float));
 
-    ggml_backend_sched_graph_compute(m->sched, m->graph);
+    {
+        ACESTEP_PROFILE_SCOPE("vae.tile_compute");
+        static_graph_compute(&m->static_graph, m->backend, m->sched, m->graph);
+    }
 
     return (int) m->graph_output->ne[0];
 }
 
-// Drop graph metadata and scheduler-owned activation buffers after a complete
-// decode while keeping the small VAE weight buffer available for the next job.
-// The scheduler's allocator retains large GPU work buffers until it is freed;
-// keeping only VAE weights must not keep those activation buffers resident.
+// Drop graph metadata and allocator/scheduler-owned activation buffers after a
+// complete decode while keeping the small VAE weight buffer available for the next job.
 static void vae_ggml_release_decode_workspace(VAEGGML * m) {
-    if (m->sched) {
-        ggml_backend_sched_reset(m->sched);
-    }
+    static_graph_release(&m->static_graph, m->sched);
     if (m->graph_ctx) {
         ggml_free(m->graph_ctx);
         m->graph_ctx = nullptr;
@@ -627,15 +633,15 @@ static int vae_ggml_decode_tiled(VAEGGML *     m,
 
         // Read trimmed ch0 and ch1 directly from backend tensor into final audio_out
         // Layout: [ch0: tile_T floats, ch1: tile_T floats]
-        ggml_backend_tensor_get(m->graph_output, audio_out + audio_write_pos, trim_start * sizeof(float),
-                                core_len * sizeof(float));
+        ggml_backend_tensor_get(m->graph_output, audio_out + audio_write_pos, (size_t) trim_start * sizeof(float),
+                                (size_t) core_len * sizeof(float));
         ggml_backend_tensor_get(m->graph_output, audio_out + max_T_audio + audio_write_pos,
-                                (tile_T + trim_start) * sizeof(float), core_len * sizeof(float));
+                                (size_t) (tile_T + trim_start) * sizeof(float), (size_t) core_len * sizeof(float));
         audio_write_pos += core_len;
     }
 
     // Compact ch1 from offset max_T_audio to offset audio_write_pos
-    memmove(audio_out + audio_write_pos, audio_out + max_T_audio, audio_write_pos * sizeof(float));
+    memmove(audio_out + audio_write_pos, audio_out + max_T_audio, (size_t) audio_write_pos * sizeof(float));
 
     fprintf(stderr, "[VAE] Tiled decode done: %d tiles -> T_audio=%d (%.2fs @ 48kHz)\n", num_steps, audio_write_pos,
             (float) audio_write_pos / 48000.0f);
@@ -646,8 +652,8 @@ static int vae_ggml_decode_tiled(VAEGGML *     m,
 
 // Free
 static void vae_ggml_free(VAEGGML * m) {
+    static_graph_release(&m->static_graph, m->sched);
     if (m->graph_ctx) {
-        ggml_backend_sched_reset(m->sched);
         ggml_free(m->graph_ctx);
         m->graph_buf_storage.clear();
         m->graph_buf = nullptr;

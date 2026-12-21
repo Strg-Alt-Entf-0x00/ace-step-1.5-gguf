@@ -38,6 +38,11 @@ target_include_directories(acestep_bpe_utf8_test PRIVATE "${PROJECT_SOURCE_DIR}/
 add_test(NAME acestep_bpe_utf8_test COMMAND acestep_bpe_utf8_test)
 set_tests_properties(acestep_bpe_utf8_test PROPERTIES TIMEOUT 5)
 
+add_executable(acestep_graph_optimizations_test test_graph_optimizations.cpp)
+target_link_libraries(acestep_graph_optimizations_test PRIVATE acestep::core)
+target_include_directories(acestep_graph_optimizations_test PRIVATE "${PROJECT_SOURCE_DIR}/src/acestep")
+add_test(NAME acestep_graph_optimizations_test COMMAND acestep_graph_optimizations_test)
+
 set(ACESTEP_TEST_RUNTIME_DLLS)
 foreach(ACESTEP_RUNTIME_TARGET ggml yyjson ggml-base ggml-cpu ggml-cuda ggml-vulkan)
 	if(TARGET ${ACESTEP_RUNTIME_TARGET})
@@ -80,6 +85,7 @@ foreach(ACESTEP_TEST_TARGET
 	acestep_philox_test
 	acestep_cache_budget_test
 	acestep_bpe_utf8_test
+	acestep_graph_optimizations_test
 )
 	add_custom_command(TARGET ${ACESTEP_TEST_TARGET} POST_BUILD
 		COMMAND ${CMAKE_COMMAND} -E copy_if_different
@@ -119,7 +125,8 @@ foreach(ACESTEP_TEST_NAME
 		acestep_solver_test
 		acestep_philox_test
 		acestep_cache_budget_test
-		acestep_bpe_utf8_test)
+		acestep_bpe_utf8_test
+		acestep_graph_optimizations_test)
 	set_tests_properties(${ACESTEP_TEST_NAME} PROPERTIES
 		ENVIRONMENT "PATH=${ACESTEP_TEST_RUNTIME_PATH_STRING};$ENV{PATH}")
 endforeach()

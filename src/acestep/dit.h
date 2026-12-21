@@ -268,6 +268,9 @@ static bool dit_ggml_load(DiTGGML *    m,
     GGUFModel gf;
     if (!gf_load(&gf, gguf_path)) {
         fprintf(stderr, "[Load] FATAL: cannot load %s\n", gguf_path);
+        ggml_backend_sched_free(m->sched);
+        backend_release(m->backend, m->cpu_backend);
+        *m = {};
         return false;
     }
 
@@ -286,11 +289,15 @@ static bool dit_ggml_load(DiTGGML *    m,
     cfg.rope_theta        = gf_get_f32(gf, "acestep-dit.rope.freq_base");
     cfg.rms_norm_eps      = gf_get_f32(gf, "acestep-dit.attention.layer_norm_rms_epsilon");
 
-    if (!cfg.n_layers || !cfg.hidden_size || !cfg.intermediate_size || !cfg.n_heads || !cfg.n_kv_heads ||
-        !cfg.head_dim || !cfg.in_channels || !cfg.out_channels || !cfg.patch_size || !cfg.sliding_window ||
-        cfg.rope_theta <= 0.0f || cfg.rms_norm_eps <= 0.0f) {
-        fprintf(stderr, "[Load] FATAL: incomplete DiT config in GGUF\n");
+    if (cfg.n_layers <= 0 || cfg.n_layers > DIT_GGML_MAX_LAYERS || !cfg.hidden_size || !cfg.intermediate_size ||
+        !cfg.n_heads || !cfg.n_kv_heads || !cfg.head_dim || !cfg.in_channels || !cfg.out_channels || !cfg.patch_size ||
+        !cfg.sliding_window || cfg.rope_theta <= 0.0f || cfg.rms_norm_eps <= 0.0f) {
+        fprintf(stderr, "[Load] FATAL: invalid or incomplete DiT config in GGUF (n_layers=%d, max=%d)\n",
+                cfg.n_layers, DIT_GGML_MAX_LAYERS);
         gf_close(&gf);
+        ggml_backend_sched_free(m->sched);
+        backend_release(m->backend, m->cpu_backend);
+        *m = {};
         return false;
     }
 
@@ -473,10 +480,11 @@ static bool dit_ggml_load_config(DiTGGMLConfig * cfg, const char * gguf_path) {
     cfg->rms_norm_eps      = gf_get_f32(gf, "acestep-dit.attention.layer_norm_rms_epsilon");
     gf_close(&gf);
 
-    if (!cfg->n_layers || !cfg->hidden_size || !cfg->intermediate_size || !cfg->n_heads || !cfg->n_kv_heads ||
-        !cfg->head_dim || !cfg->in_channels || !cfg->out_channels || !cfg->patch_size || !cfg->sliding_window ||
-        cfg->rope_theta <= 0.0f || cfg->rms_norm_eps <= 0.0f) {
-        fprintf(stderr, "[Load] FATAL: incomplete DiT config in %s\n", gguf_path);
+    if (cfg->n_layers <= 0 || cfg->n_layers > DIT_GGML_MAX_LAYERS || !cfg->hidden_size || !cfg->intermediate_size ||
+        !cfg->n_heads || !cfg->n_kv_heads || !cfg->head_dim || !cfg->in_channels || !cfg->out_channels ||
+        !cfg->patch_size || !cfg->sliding_window || cfg->rope_theta <= 0.0f || cfg->rms_norm_eps <= 0.0f) {
+        fprintf(stderr, "[Load] FATAL: invalid or incomplete DiT config in %s (n_layers=%d, max=%d)\n",
+                gguf_path, cfg->n_layers, DIT_GGML_MAX_LAYERS);
         return false;
     }
     return true;
