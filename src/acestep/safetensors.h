@@ -228,7 +228,15 @@ static bool st_open(STFile * st, const char * path) {
     *st = {};
 
 #ifdef _WIN32
-    st->fh = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    int wide_len = MultiByteToWideChar(CP_UTF8, 0, path, -1, NULL, 0);
+    if (wide_len <= 0) {
+        fprintf(stderr, "[Safetensors] Invalid UTF-8 path %s\n", path);
+        return false;
+    }
+    std::wstring wide_path((size_t) wide_len, L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, path, -1, wide_path.data(), wide_len);
+    st->fh = CreateFileW(wide_path.c_str(), GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL,
+                         NULL);
     if (st->fh == INVALID_HANDLE_VALUE) {
         fprintf(stderr, "[Safetensors] Cannot open %s\n", path);
         return false;
@@ -273,19 +281,30 @@ static bool st_open(STFile * st, const char * path) {
     }
     uint64_t hdr_len;
     memcpy(&hdr_len, st->mapping, 8);
+    constexpr uint64_t kMaxSafetensorsHeader = 64ull * 1024ull * 1024ull;
+    if (hdr_len == 0 || hdr_len > kMaxSafetensorsHeader || hdr_len > (uint64_t) (st->file_size - 8)) {
+        fprintf(stderr, "[Safetensors] Header overflows file or exceeds limit %s\n", path);
+        st_close(st);
+        return false;
+    }
     st->data_offset = 8 + (size_t) hdr_len;
 
-    if (st->data_offset > st->file_size) {
-        fprintf(stderr, "[Safetensors] Header overflows file %s\n", path);
+    // Copy header to a null-terminated string so strtoll/strtoull never read past hdr_len
+    std::string header_copy((const char *) st->mapping + 8, (size_t) hdr_len);
+    if (!st_parse(st, header_copy.c_str(), header_copy.size())) {
+        fprintf(stderr, "[Safetensors] Failed to parse header %s\n", path);
         st_close(st);
         return false;
     }
 
-    // parse JSON header
-    if (!st_parse(st, (const char *) st->mapping + 8, (size_t) hdr_len)) {
-        fprintf(stderr, "[Safetensors] Failed to parse header %s\n", path);
-        st_close(st);
-        return false;
+    const size_t payload_size = st->file_size - st->data_offset;
+    for (const auto & e : st->entries) {
+        if (e.data_start > e.data_end || e.data_end > payload_size) {
+            fprintf(stderr, "[Safetensors] Tensor '%s' offsets [%zu..%zu) exceed payload (%zu bytes) in %s\n",
+                    e.name.c_str(), e.data_start, e.data_end, payload_size, path);
+            st_close(st);
+            return false;
+        }
     }
 
     fprintf(stderr, "[Safetensors] %s: %zu tensors\n", path, st->entries.size());

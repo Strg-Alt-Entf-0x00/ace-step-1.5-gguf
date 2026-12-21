@@ -133,9 +133,11 @@ target_link_libraries(acestep-converter PUBLIC
 )
 target_compile_features(acestep-converter PUBLIC cxx_std_23)
 set(ACESTEP_WITH_ZLIB OFF)
+set(ACESTEP_USE_SYSTEM_ZLIB OFF)
 find_package(ZLIB QUIET)
 if(ZLIB_FOUND)
     set(ACESTEP_WITH_ZLIB ON)
+    set(ACESTEP_USE_SYSTEM_ZLIB ON)
     target_link_libraries(acestep-converter PRIVATE ZLIB::ZLIB)
     target_compile_definitions(acestep-converter PRIVATE ACESTEP_HAS_ZLIB=1)
 else()
@@ -158,6 +160,7 @@ else()
         target_compile_definitions(acestep-converter PRIVATE ACESTEP_HAS_ZLIB=1)
     elseif(TARGET ZLIB::ZLIB)
         set(ACESTEP_WITH_ZLIB ON)
+        set(ACESTEP_USE_SYSTEM_ZLIB ON)
         target_link_libraries(acestep-converter PRIVATE ZLIB::ZLIB)
         target_compile_definitions(acestep-converter PRIVATE ACESTEP_HAS_ZLIB=1)
     endif()
@@ -196,6 +199,13 @@ if(ACESTEP_BUILD_MODEL_TOOLS)
         target_compile_options(acestep-gguf-convert PRIVATE -Wall -Wextra -Wpedantic)
     endif()
     if(WIN32)
+        add_custom_command(TARGET acestep-gguf-quantize POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                $<TARGET_RUNTIME_DLLS:acestep-gguf-quantize>
+                "$<TARGET_FILE_DIR:acestep-gguf-quantize>"
+            COMMAND_EXPAND_LISTS
+            VERBATIM
+        )
         add_custom_command(TARGET acestep-gguf-convert POST_BUILD
             COMMAND ${CMAKE_COMMAND} -E copy_if_different
                 $<TARGET_RUNTIME_DLLS:acestep-gguf-convert>
@@ -259,6 +269,12 @@ if(ACESTEP_ENABLE_INSTALL)
             "${zlib_BINARY_DIR}/zconf.h"
             DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
         )
+        if(EXISTS "${zlib_SOURCE_DIR}/LICENSE")
+            install(FILES "${zlib_SOURCE_DIR}/LICENSE"
+                DESTINATION "${CMAKE_INSTALL_DATADIR}/licenses/acestep"
+                RENAME zlib-LICENSE
+            )
+        endif()
     endif()
     if(ACESTEP_BUILD_MODEL_TOOLS)
         install(TARGETS

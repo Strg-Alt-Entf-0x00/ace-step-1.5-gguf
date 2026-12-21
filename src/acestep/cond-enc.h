@@ -98,6 +98,11 @@ static bool cond_ggml_load(CondGGML * m, const char * gguf_path) {
     GGUFModel gf;
     if (!gf_load(&gf, gguf_path)) {
         fprintf(stderr, "[Load] FATAL: cannot load %s\n", gguf_path);
+        if (m->sched) {
+            ggml_backend_sched_free(m->sched);
+        }
+        backend_release(m->backend, m->cpu_backend);
+        *m = {};
         return false;
     }
 
@@ -146,6 +151,12 @@ static bool cond_ggml_load(CondGGML * m, const char * gguf_path) {
 
     if (!wctx_alloc(&m->wctx, m->backend)) {
         gf_close(&gf);
+        if (m->sched) {
+            ggml_backend_sched_free(m->sched);
+        }
+        backend_release(m->backend, m->cpu_backend);
+        wctx_free(&m->wctx);
+        *m = {};
         return false;
     }
     gf_close(&gf);

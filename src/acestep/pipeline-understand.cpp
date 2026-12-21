@@ -257,9 +257,7 @@ int ace_understand_generate(AceUnderstand *      ctx,
     }
     ModelHandle lm_guard(ctx->store, model);
 
-    if (!ctx->params.use_fa) {
-        model->use_flash_attn = false;
-    }
+    model->use_flash_attn = ctx->params.use_fa && (model->backend != model->cpu_backend);
     // Always set clamp_fp16 explicitly because the store shares the LM instance
     // with pipeline-lm (default false matches upstream, true honors caller flag).
     model->clamp_fp16 = ctx->params.clamp_fp16;

@@ -5,6 +5,7 @@
 #include <bit>
 #include <chrono>
 #include <cstdint>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -188,6 +189,70 @@ int main() {
         require(repaired.has_value() && repaired->converted,
             "force did not replace an invalid existing GGUF");
         verify_gguf(*output_path, GGML_TYPE_Q8_0, GGML_TYPE_BF16, "q8_0");
+
+        // 3D-only (VAE-like) checkpoint must reject K-quant/block-quant rather than silently
+        // emitting a 100% BF16 file under a quantized filename, and BF16 conversion must use RTNE.
+        {
+            const auto conv_only_root = root / "python-conv-only";
+            const auto conv_only_out  = root / "gguf-conv-only";
+            const auto conv_dir       = conv_only_root / "core" / "vae";
+            std::filesystem::create_directories(conv_dir);
+            {
+                std::ofstream config(conv_dir / "config.json", std::ios::binary);
+                config << R"({"hidden_size":32})";
+            }
+            const std::string hdr =
+                R"({"conv.weight":{"dtype":"F32","shape":[1,1,4],"data_offsets":[0,16]}})";
+            std::ofstream st(conv_dir / "model.safetensors", std::ios::binary);
+            write_u64_le(st, hdr.size());
+            st.write(hdr.data(), static_cast<std::streamsize>(hdr.size()));
+            // 0x3f80c000 = 1.0 + 0.75 * bf16_ulp -> truncation gives 0x3f80, RTNE gives 0x3f81
+            // 0x3f808000 = 1.0 + 0.5  * bf16_ulp -> tie to even gives 0x3f80
+            // 0x3f818000 = 1.0078125 + 0.5 * bf16_ulp -> tie to even gives 0x3f82
+            const std::array<std::uint32_t, 4> f32_bits{
+                0x3f80c000u, 0x3f808000u, 0x3f818000u, 0xbf80c000u};
+            for (std::uint32_t bits : f32_bits) {
+                for (unsigned int shift = 0; shift < 32; shift += 8) {
+                    st.put(static_cast<char>((bits >> shift) & 0xff));
+                }
+            }
+            st.close();
+
+            acestep::ConverterOptions conv_opts;
+            conv_opts.model_name   = "vae";
+            conv_opts.input_root   = conv_only_root;
+            conv_opts.output_root  = conv_only_out;
+            conv_opts.quantization = acestep::ConverterQuantization::q4_k;
+            const auto q4k_path = acestep::converter_output_path(
+                "vae", conv_only_out, acestep::ConverterQuantization::q4_k);
+            require(q4k_path.has_value(), "converter did not return q4_k path");
+            const auto rejected = acestep::convert_model(conv_opts);
+            require(!rejected.has_value(), "converter silently emitted quantized file with 0 quantized tensors");
+            require(!std::filesystem::exists(*q4k_path), "rejected conversion left an output file on disk");
+
+            // Verify BF16 RTNE rounding
+            conv_opts.quantization = acestep::ConverterQuantization::bf16;
+            const auto bf16_res = acestep::convert_model(conv_opts);
+            require(bf16_res.has_value() && bf16_res->converted, "bf16 conversion of 3D-only fixture failed");
+
+            gguf_init_params gp{};
+            gp.no_alloc = false;
+            ggml_context *gctx = nullptr;
+            gp.ctx = &gctx;
+            const std::string bf16_path = bf16_res->output_path.string();
+            gguf_context *gf = gguf_init_from_file(bf16_path.c_str(), gp);
+            require(gf != nullptr && gctx != nullptr, "cannot read back bf16 GGUF");
+            ggml_tensor *t = ggml_get_tensor(gctx, "conv.weight");
+            require(t != nullptr && t->type == GGML_TYPE_BF16, "conv.weight is not BF16");
+            std::array<std::uint16_t, 4> got_bf16{};
+            std::memcpy(got_bf16.data(), t->data, sizeof(got_bf16));
+            gguf_free(gf);
+            ggml_free(gctx);
+            require(got_bf16[0] == 0x3f81u, "BF16 conversion truncated instead of RTNE rounding up (+0.75 ulp)");
+            require(got_bf16[1] == 0x3f80u, "BF16 RTNE tie-to-even failed on even LSB");
+            require(got_bf16[2] == 0x3f82u, "BF16 RTNE tie-to-even failed on odd LSB");
+            require(got_bf16[3] == 0xbf81u, "BF16 RTNE failed on negative value");
+        }
 
         const auto invalid = acestep::converter_preset_jobs("unknown");
         require(!invalid.has_value(), "unknown preset was accepted");

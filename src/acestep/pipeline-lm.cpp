@@ -490,24 +490,40 @@ static std::vector<std::string> run_phase2_batch(Qwen3LM *                      
         }
         int current_active = 0;
 
-        // 1. DYNAMIC COMPACTION: Loop through all N sequences, but only gather the active ones!
+        // 1. DYNAMIC COMPACTION: Gather active sequences and keep their KV cache
+        //    slots contiguous [0..n_active-1] (cond) and [n_active..2*n_active-1] (uncond).
+        //    In ascending active order, dst <= src always holds for both halves and the
+        //    compacted cond range never overlaps the remaining active uncond range.
         for (int i = 0; i < N; i++) {
             if (!seqs[i].done) {
-                active_to_orig[current_active] = i;  // Remember that this slot belongs to sequence 'i'
-
-                if (use_cfg) {
-                    // Place the Cond token/set in the first half
-                    batch_tokens[current_active] = seqs[i].last_token;
-                    batch_sets[current_active]   = cond_sets[i];
-
-                    // Place the Uncond token/set exactly n_active elements later
-                    batch_tokens[n_active + current_active] = seqs[i].last_token;
-                    batch_sets[n_active + current_active]   = uncond_sets[i];
-                } else {
-                    batch_tokens[current_active] = seqs[i].last_token;
-                    batch_sets[current_active]   = cond_sets[i];
-                }
+                active_to_orig[current_active] = i;
                 current_active++;
+            }
+        }
+        for (int a = 0; a < n_active; a++) {
+            const int orig_i = active_to_orig[a];
+            if (cond_sets[orig_i] != a) {
+                qw3lm_copy_kv(m, cond_sets[orig_i], a);
+                cond_sets[orig_i] = a;
+            }
+        }
+        if (use_cfg) {
+            for (int a = 0; a < n_active; a++) {
+                const int orig_i = active_to_orig[a];
+                const int dst    = n_active + a;
+                if (uncond_sets[orig_i] != dst) {
+                    qw3lm_copy_kv(m, uncond_sets[orig_i], dst);
+                    uncond_sets[orig_i] = dst;
+                }
+            }
+        }
+        for (int a = 0; a < n_active; a++) {
+            const int orig_i = active_to_orig[a];
+            batch_tokens[a]  = seqs[orig_i].last_token;
+            batch_sets[a]    = cond_sets[orig_i];
+            if (use_cfg) {
+                batch_tokens[n_active + a] = seqs[orig_i].last_token;
+                batch_sets[n_active + a]   = uncond_sets[orig_i];
             }
         }
 
@@ -674,10 +690,8 @@ int ace_lm_generate(AceLm *            ctx,
     ModelHandle lm_guard(ctx->store, model);
 
     // Runtime flags: safe to set on every require (cache-hit or fresh load).
-    if (!ctx->params.use_fa) {
-        model->use_flash_attn = false;
-    }
-    model->clamp_fp16 = ctx->params.clamp_fp16;
+    model->use_flash_attn = ctx->params.use_fa && (model->backend != model->cpu_backend);
+    model->clamp_fp16     = ctx->params.clamp_fp16;
 
     // Fresh load only: allocate the partial LM head for phase2 audio codes.
     // Contiguous GPU tensor instead of ggml_view_2d on quantized weights.

@@ -195,9 +195,7 @@ void ops_fsq_roundtrip(const AceSynth * ctx, SynthState & s) {
             return;
         }
         ModelHandle tok_guard(ctx->store, tok);
-        if (!ctx->params.use_fa) {
-            tok->use_flash_attn = false;
-        }
+        tok->use_flash_attn = ctx->params.use_fa && (tok->backend != tok->cpu_backend);
 
         T_5Hz_actual =
             tok_ggml_encode(tok, s.cover_latents.data(), s.T_cover, codes.data(), ctx->meta->silence_full.data());
@@ -217,9 +215,7 @@ void ops_fsq_roundtrip(const AceSynth * ctx, SynthState & s) {
             return;
         }
         ModelHandle detok_guard(ctx->store, detok);
-        if (!ctx->params.use_fa) {
-            detok->use_flash_attn = false;
-        }
+        detok->use_flash_attn = ctx->params.use_fa && (detok->backend != detok->cpu_backend);
 
         ret = detok_ggml_decode(detok, codes.data(), T_5Hz_actual, rt_latents.data());
     }
@@ -487,9 +483,7 @@ int ops_encode_text(const AceSynth * ctx, const AceRequest * reqs, int batch_n, 
             return -1;
         }
         ModelHandle te_guard(ctx->store, te);
-        if (!ctx->params.use_fa) {
-            te->use_flash_attn = false;
-        }
+        te->use_flash_attn = ctx->params.use_fa && (te->backend != te->cpu_backend);
 
         H_text = te->cfg.hidden_size;
 
@@ -550,9 +544,7 @@ int ops_encode_text(const AceSynth * ctx, const AceRequest * reqs, int batch_n, 
             return -1;
         }
         ModelHandle ce_guard(ctx->store, ce);
-        if (!ctx->params.use_fa) {
-            ce->use_flash_attn = false;
-        }
+        ce->use_flash_attn = ctx->params.use_fa && (ce->backend != ce->cpu_backend);
         ce->clamp_fp16 = ctx->params.clamp_fp16;
 
         H_cond = ce->lyric_cfg.hidden_size;
@@ -710,9 +702,7 @@ int ops_build_context(const AceSynth * ctx, const AceRequest * reqs, int batch_n
                 return -1;
             }
             ModelHandle detok_guard(ctx->store, detok);
-            if (!ctx->params.use_fa) {
-                detok->use_flash_attn = false;
-            }
+            detok->use_flash_attn = ctx->params.use_fa && (detok->backend != detok->cpu_backend);
 
             for (int b = 0; b < batch_n; b++) {
                 const std::vector<int> & codes_b = s.per_codes[b];
@@ -889,9 +879,7 @@ int ops_dit_generate(const AceSynth * ctx, int batch_n, SynthState & s, bool (*c
         return -1;
     }
     ModelHandle dit_guard(ctx->store, dit);
-    if (!ctx->params.use_fa) {
-        dit->use_flash_attn = false;
-    }
+    dit->use_flash_attn = ctx->params.use_fa && (dit->backend != dit->cpu_backend);
 
     s.timer.reset();
     int dit_rc = dit_ggml_generate(
@@ -988,10 +976,11 @@ int ops_vae_decode(const AceSynth * ctx,
 
         s.timer.reset();
         int T_audio = vae_ggml_decode_tiled(vae, dit_out, T_latent, audio.data(), T_audio_max, ctx->params.vae_chunk,
-                                            ctx->params.vae_overlap, cancel, cancel_data);
+                                            ctx->params.vae_overlap, cancel, cancel_data, /*release_workspace=*/false);
         if (T_audio < 0) {
             if (cancel && cancel(cancel_data)) {
                 fprintf(stderr, "[VAE-Decode Batch%d] Cancelled\n", b);
+                vae_ggml_release_decode_workspace(vae);
                 return -1;
             }
             fprintf(stderr, "[VAE-Decode Batch%d] ERROR: decode failed\n", b);
@@ -1050,5 +1039,6 @@ int ops_vae_decode(const AceSynth * ctx,
                     end_s, T_clip);
         }
     }
+    vae_ggml_release_decode_workspace(vae);
     return 0;
 }

@@ -430,6 +430,12 @@ static bool dit_ggml_load(DiTGGML *    m,
         if (!adapter_merge(&m->wctx, gf, adapter_path, adapter_scale, m->backend)) {
             fprintf(stderr, "[Adapter] FATAL: no tensors merged (model mismatch)\n");
             gf_close(&gf);
+            if (m->sched) {
+                ggml_backend_sched_free(m->sched);
+            }
+            backend_release(m->backend, m->cpu_backend);
+            wctx_free(&m->wctx);
+            *m = {};
             return false;
         }
         fprintf(stderr, "[Adapter] Merge time: %.1f ms\n", adapter_timer.ms());
@@ -438,6 +444,12 @@ static bool dit_ggml_load(DiTGGML *    m,
     // Allocate backend buffer and copy weights
     if (!wctx_alloc(&m->wctx, m->backend)) {
         gf_close(&gf);
+        if (m->sched) {
+            ggml_backend_sched_free(m->sched);
+        }
+        backend_release(m->backend, m->cpu_backend);
+        wctx_free(&m->wctx);
+        *m = {};
         return false;
     }
     gf_close(&gf);

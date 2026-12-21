@@ -451,7 +451,10 @@ VAEEncoder * store_require_vae_enc(ModelStore * s, const ModelKey & k) {
     ACESTEP_PROFILE_SCOPE("model.load.vae_encoder");
     Timer        t;
     VAEEncoder * m = new VAEEncoder();
-    vae_enc_load(m, k.path.c_str());  // exit(1) on failure, returns void
+    if (!vae_enc_load(m, k.path.c_str())) {
+        delete m;
+        return nullptr;
+    }
     install_entry(s, k, m, bytes_of_vae_enc(m), "VAE-Enc", del_vae_enc);
     fprintf(stderr, "[Store] Load VAE-Enc: %.0f ms\n", t.ms());
     return m;
@@ -468,7 +471,10 @@ VAEGGML * store_require_vae_dec(ModelStore * s, const ModelKey & k) {
     ACESTEP_PROFILE_SCOPE("model.load.vae_decoder");
     Timer     t;
     VAEGGML * m = new VAEGGML();
-    vae_ggml_load(m, k.path.c_str());  // exit(1) on failure, returns void
+    if (!vae_ggml_load(m, k.path.c_str())) {
+        delete m;
+        return nullptr;
+    }
     install_entry(s, k, m, bytes_of_vae_dec(m), "VAE-Dec", del_vae_dec);
     fprintf(stderr, "[Store] Load VAE-Dec: %.0f ms\n", t.ms());
     return m;

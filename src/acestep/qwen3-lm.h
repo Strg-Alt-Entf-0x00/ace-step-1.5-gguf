@@ -38,37 +38,42 @@ struct Qwen3LMConfig {
 // (n_kv_pad, kv_set) and replayed via StaticGraph without rebuilding or
 // re-allocating on every token.
 struct Qw3lmDecodeGraphCache {
-    StaticGraph          graph         = {};
-    struct ggml_cgraph * gf            = nullptr;
-    struct ggml_tensor * token_ids_t   = nullptr;
-    struct ggml_tensor * positions     = nullptr;
-    struct ggml_tensor * kv_rows       = nullptr;
-    struct ggml_tensor * mask          = nullptr;
-    struct ggml_tensor * lgt           = nullptr;
-    int                  key_n_kv_pad  = 0;
-    int                  key_kv_set    = -1;
-    bool                 built         = false;
+    StaticGraph          graph              = {};
+    struct ggml_cgraph * gf                 = nullptr;
+    struct ggml_tensor * token_ids_t        = nullptr;
+    struct ggml_tensor * positions          = nullptr;
+    struct ggml_tensor * kv_rows            = nullptr;
+    struct ggml_tensor * mask               = nullptr;
+    struct ggml_tensor * lgt                = nullptr;
+    int                  key_n_kv_pad       = 0;
+    int                  key_kv_set         = -1;
+    bool                 key_use_flash_attn = false;
+    bool                 key_clamp_fp16     = false;
+    bool                 built              = false;
     std::vector<uint16_t> mask_data;
 };
 
-// Cached batched decode graph: built once per (n_kv_pad, N, s0, lm_offset, lm_count)
+// Cached batched decode graph: built once per (n_kv_pad, N, s0, lm_offset, lm_count, flags)
 // and replayed via StaticGraph. Stable node addresses inside arena_batch + 256-padded
 // KV window let GGML CUDA Graphs replay captured executables in place.
 struct Qw3lmBatchGraphCache {
-    StaticGraph           graph         = {};
-    struct ggml_cgraph *  gf            = nullptr;
-    struct ggml_tensor *  token_ids_t   = nullptr;
-    struct ggml_tensor *  positions     = nullptr;
-    struct ggml_tensor *  kv_rows       = nullptr;
-    struct ggml_tensor *  attn_mask     = nullptr;
-    struct ggml_tensor *  lgt           = nullptr;
-    int                   out_V         = 0;
-    int                   key_n_kv_pad  = 0;
-    int                   key_N         = 0;
-    int                   key_s0        = -1;
-    int                   key_lm_offset = 0;
-    int                   key_lm_count  = 0;
-    bool                  built         = false;
+    StaticGraph           graph                = {};
+    struct ggml_cgraph *  gf                   = nullptr;
+    struct ggml_tensor *  token_ids_t          = nullptr;
+    struct ggml_tensor *  positions            = nullptr;
+    struct ggml_tensor *  kv_rows              = nullptr;
+    struct ggml_tensor *  attn_mask            = nullptr;
+    struct ggml_tensor *  lgt                  = nullptr;
+    int                   out_V                = 0;
+    int                   key_n_kv_pad         = 0;
+    int                   key_N                = 0;
+    int                   key_s0               = -1;
+    int                   key_lm_offset        = 0;
+    int                   key_lm_count         = 0;
+    bool                  key_use_flash_attn   = false;
+    bool                  key_clamp_fp16       = false;
+    bool                  key_has_partial_head = false;
+    bool                  built                = false;
     std::vector<int>      pos_data;
     std::vector<int64_t>  rows_data;
     std::vector<uint16_t> mask_data;
@@ -189,7 +194,10 @@ static Qwen3LMConfig qw3lm_load_config(const GGUFModel & gf) {
         /*native_context_length*/ 0,
     };
 
-    const uint32_t gguf_ctx_len = gf_get_u32(gf, "llama.context_length");
+    uint32_t gguf_ctx_len = gf_get_u32(gf, "acestep-lm.context_length");
+    if (gguf_ctx_len == 0) {
+        gguf_ctx_len = gf_get_u32(gf, "llama.context_length");
+    }
     if (gguf_ctx_len > 0) {
         c.native_context_length = (int) gguf_ctx_len;
         c.max_seq_len           = (int) gguf_ctx_len;
@@ -295,8 +303,11 @@ static void qw3lm_reset_kv(Qwen3LM * m, int kv_set) {
     // No need to zero memory: kv_pos tracks valid range and mask kills tail
 }
 
-// Copy KV cache from one set to another (for batched prefill sharing)
+// Copy KV cache from one set to another (for batched prefill sharing / compaction)
 static void qw3lm_copy_kv(Qwen3LM * m, int src, int dst) {
+    if (src == dst) {
+        return;
+    }
     for (int l = 0; l < m->cfg.n_layers; l++) {
         ggml_backend_tensor_copy(m->kv_k[src][l], m->kv_k[dst][l]);
         ggml_backend_tensor_copy(m->kv_v[src][l], m->kv_v[dst][l]);
@@ -532,7 +543,9 @@ static void qw3lm_forward(Qwen3LM * m, const int * token_ids, int n_tokens, int 
     if (n_tokens == 1) {
         // Cached single-token decode path (used by Phase 1 metadata/lyrics & understand)
         const bool need_build = !m->decode_graph.built || m->decode_graph.key_n_kv_pad != n_kv_pad ||
-                                m->decode_graph.key_kv_set != kv_set;
+                                m->decode_graph.key_kv_set != kv_set ||
+                                m->decode_graph.key_use_flash_attn != m->use_flash_attn ||
+                                m->decode_graph.key_clamp_fp16 != m->clamp_fp16;
         if (need_build) {
             if (m->batch_graph.graph.sched_allocated) {
                 static_graph_release(&m->batch_graph.graph, m->sched);
@@ -599,10 +612,12 @@ static void qw3lm_forward(Qwen3LM * m, const int * token_ids, int n_tokens, int 
             m->decode_graph.kv_rows      = kv_rows;
             m->decode_graph.mask         = mask;
             m->decode_graph.lgt          = lgt;
-            m->decode_graph.key_n_kv_pad = n_kv_pad;
-            m->decode_graph.key_kv_set   = kv_set;
+            m->decode_graph.key_n_kv_pad       = n_kv_pad;
+            m->decode_graph.key_kv_set         = kv_set;
+            m->decode_graph.key_use_flash_attn = m->use_flash_attn;
+            m->decode_graph.key_clamp_fp16     = m->clamp_fp16;
             m->decode_graph.mask_data.resize((size_t) n_kv_pad);
-            m->decode_graph.built        = true;
+            m->decode_graph.built              = true;
         }
 
         const int64_t row_idx = (int64_t) kv_pos;
@@ -758,6 +773,35 @@ static void qw3lm_forward_batch(Qwen3LM *   m,
     int                   Nh  = c.n_heads;
     int                   Nkv = c.n_kv_heads;
 
+    if (N <= 0) {
+        return;
+    }
+
+    // The 4D batched view slices kv_k4/kv_v4 contiguously from kv_sets[0]..kv_sets[0]+N-1.
+    // If a caller passes non-contiguous sets (e.g. after early sequence completion without
+    // KV compaction), split into maximal contiguous sub-runs so KV caches are never corrupted.
+    bool contiguous = true;
+    for (int i = 1; i < N; i++) {
+        if (kv_sets[i] != kv_sets[0] + i) {
+            contiguous = false;
+            break;
+        }
+    }
+    if (!contiguous) {
+        const int stride = (lm_count > 0 && m->lm_head_phase2) ? lm_count : c.vocab_size;
+        int       pos    = 0;
+        while (pos < N) {
+            int run = 1;
+            while (pos + run < N && kv_sets[pos + run] == kv_sets[pos] + run) {
+                run++;
+            }
+            qw3lm_forward_batch(m, token_ids + pos, kv_sets + pos, run,
+                                logits ? (logits + (size_t) pos * (size_t) stride) : nullptr, lm_offset, lm_count);
+            pos += run;
+        }
+        return;
+    }
+
     // Per-element kv_pos (supports different prompt lengths)
     int max_kv_len = 0;
     for (int i = 0; i < N; i++) {
@@ -777,10 +821,14 @@ static void qw3lm_forward_batch(Qwen3LM *   m,
     const int kv_pad_raw = (int) GGML_PAD(max_kv_len, 256);
     const int n_kv_pad   = kv_pad_raw < c.max_seq_len ? kv_pad_raw : c.max_seq_len;
 
-    const int  s0         = kv_sets[0];
-    const bool need_build = !m->batch_graph.built || m->batch_graph.key_n_kv_pad != n_kv_pad ||
-                            m->batch_graph.key_N != N || m->batch_graph.key_s0 != s0 ||
-                            m->batch_graph.key_lm_offset != lm_offset || m->batch_graph.key_lm_count != lm_count;
+    const int  s0               = kv_sets[0];
+    const bool has_partial_head = (m->lm_head_phase2 != NULL);
+    const bool need_build       = !m->batch_graph.built || m->batch_graph.key_n_kv_pad != n_kv_pad ||
+                                  m->batch_graph.key_N != N || m->batch_graph.key_s0 != s0 ||
+                                  m->batch_graph.key_lm_offset != lm_offset || m->batch_graph.key_lm_count != lm_count ||
+                                  m->batch_graph.key_use_flash_attn != m->use_flash_attn ||
+                                  m->batch_graph.key_clamp_fp16 != m->clamp_fp16 ||
+                                  m->batch_graph.key_has_partial_head != has_partial_head;
 
     if (need_build) {
         if (m->decode_graph.graph.sched_allocated) {
@@ -943,11 +991,14 @@ static void qw3lm_forward_batch(Qwen3LM *   m,
         m->batch_graph.attn_mask     = attn_mask;
         m->batch_graph.lgt           = lgt;
         m->batch_graph.out_V         = out_V;
-        m->batch_graph.key_n_kv_pad  = n_kv_pad;
-        m->batch_graph.key_N         = N;
-        m->batch_graph.key_s0        = s0;
-        m->batch_graph.key_lm_offset = lm_offset;
-        m->batch_graph.key_lm_count  = lm_count;
+        m->batch_graph.key_n_kv_pad         = n_kv_pad;
+        m->batch_graph.key_N                = N;
+        m->batch_graph.key_s0               = s0;
+        m->batch_graph.key_lm_offset        = lm_offset;
+        m->batch_graph.key_lm_count         = lm_count;
+        m->batch_graph.key_use_flash_attn   = m->use_flash_attn;
+        m->batch_graph.key_clamp_fp16       = m->clamp_fp16;
+        m->batch_graph.key_has_partial_head = has_partial_head;
         m->batch_graph.pos_data.resize((size_t) N);
         m->batch_graph.rows_data.resize((size_t) N);
         m->batch_graph.mask_data.resize((size_t) n_kv_pad * (size_t) N);

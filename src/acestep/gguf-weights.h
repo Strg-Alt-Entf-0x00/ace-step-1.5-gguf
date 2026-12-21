@@ -76,7 +76,15 @@ static bool gf_load(GGUFModel * gf, const char * path) {
 
     // mmap the file
 #ifdef _WIN32
-    gf->fh = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    int wide_len = MultiByteToWideChar(CP_UTF8, 0, path, -1, NULL, 0);
+    if (wide_len <= 0) {
+        fprintf(stderr, "[GGUF] Invalid UTF-8 path %s\n", path);
+        return false;
+    }
+    std::wstring wide_path((size_t) wide_len, L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, path, -1, wide_path.data(), wide_len);
+    gf->fh = CreateFileW(wide_path.c_str(), GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL,
+                         NULL);
     if (gf->fh == INVALID_HANDLE_VALUE) {
         fprintf(stderr, "[GGUF] Cannot open %s\n", path);
         return false;
@@ -230,7 +238,8 @@ static struct ggml_tensor * gf_load_tensor_f32(WeightCtx * wctx, const GGUFModel
     }
 
     // Bail early on unsupported types (before creating tensor in ctx)
-    if (src->type != GGML_TYPE_BF16 && src->type != GGML_TYPE_F16) {
+    const struct ggml_type_traits * traits = ggml_get_type_traits(src->type);
+    if (!traits || !traits->to_float) {
         fprintf(stderr, "[GGUF] WARNING: gf_load_tensor_f32 unsupported type %d for '%s', loading as-is\n", src->type,
                 name.c_str());
         return gf_load_tensor(wctx, gf, name);
@@ -249,14 +258,7 @@ static struct ggml_tensor * gf_load_tensor_f32(WeightCtx * wctx, const GGUFModel
     size_t       offset = gguf_get_tensor_offset(gf.gguf, idx);
     const void * raw    = gf.mapping + gf.data_offset + offset;
 
-    if (src->type == GGML_TYPE_BF16) {
-        const uint16_t * p = (const uint16_t *) raw;
-        for (size_t i = 0; i < n; i++) {
-            data[i] = ggml_bf16_to_fp32(*(const ggml_bf16_t *) &p[i]);
-        }
-    } else {
-        ggml_fp16_to_fp32_row((const ggml_fp16_t *) raw, data, (int) n);
-    }
+    traits->to_float(raw, data, (int64_t) n);
 
     wctx->pending.push_back({ tensor, data, n * sizeof(float), 0 });
     wctx->staging.push_back(std::move(buf));
@@ -406,10 +408,13 @@ static int gf_max_duration_from_ctx_len(int64_t ctx_len, int prompt_overhead = 5
 }
 
 static int gf_get_max_duration(const GGUFModel & gf, int prompt_overhead = 500) {
-    int64_t idx = gguf_find_key(gf.gguf, "llama.context_length");
+    int64_t idx = gguf_find_key(gf.gguf, "acestep-lm.context_length");
+    if (idx < 0) {
+        idx = gguf_find_key(gf.gguf, "llama.context_length");
+    }
     if (idx < 0) {
         // Model doesn't specify context_length, use conservative default
-        fprintf(stderr, "[GGUF] INFO: 'llama.context_length' not found; using default max_duration=600s\n");
+        fprintf(stderr, "[GGUF] INFO: context_length not found; using default max_duration=600s\n");
         return 600;
     }
 

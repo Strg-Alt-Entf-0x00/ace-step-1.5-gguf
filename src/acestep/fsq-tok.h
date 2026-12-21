@@ -83,6 +83,8 @@ static bool tok_ggml_load(TokGGML * m, const char * gguf_path) {
     GGUFModel gf;
     if (!gf_load(&gf, gguf_path)) {
         fprintf(stderr, "[Tok] FATAL: cannot load %s\n", gguf_path);
+        backend_release(m->backend, m->cpu_backend);
+        *m = {};
         return false;
     }
 
@@ -106,6 +108,9 @@ static bool tok_ggml_load(TokGGML * m, const char * gguf_path) {
 
     if (!wctx_alloc(&m->wctx, m->backend)) {
         gf_close(&gf);
+        backend_release(m->backend, m->cpu_backend);
+        wctx_free(&m->wctx);
+        *m = {};
         return false;
     }
     gf_close(&gf);
@@ -114,6 +119,9 @@ static bool tok_ggml_load(TokGGML * m, const char * gguf_path) {
     m->sched = backend_sched_new(bp, 4096);
     if (!m->sched) {
         fprintf(stderr, "[Tok] FATAL: failed to create scheduler\n");
+        backend_release(m->backend, m->cpu_backend);
+        wctx_free(&m->wctx);
+        *m = {};
         return false;
     }
 

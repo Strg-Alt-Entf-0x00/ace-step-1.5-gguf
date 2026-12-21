@@ -115,6 +115,15 @@ ggml_type parse_type(const std::string & name) {
     throw std::invalid_argument("unsupported quantization: " + name);
 }
 
+std::string target_profile_name(ggml_type type) {
+    switch (type) {
+        case GGML_TYPE_Q4_K: return "q4_k";
+        case GGML_TYPE_Q5_K: return "q5_k";
+        case GGML_TYPE_Q6_K: return "q6_k";
+        default: throw std::invalid_argument("unsupported quantization type");
+    }
+}
+
 void quantize_file(
     const std::filesystem::path & input_path,
     const std::filesystem::path & output_path,
@@ -163,13 +172,9 @@ void quantize_file(
                 info.ne[static_cast<size_t>(dim)] = ne[dim];
             }
 
-            const bool has_multiple_rows = std::any_of(
-                info.ne.begin() + 1,
-                info.ne.end(),
-                [](int64_t dimension) { return dimension > 1; }
-            );
+            const bool is_2d_matrix = info.ne[1] > 1 && info.ne[2] == 1 && info.ne[3] == 1;
             if (info.name != "null_condition_emb" && info.source_type == GGML_TYPE_BF16 &&
-                has_multiple_rows && info.ne[0] > 0 &&
+                is_2d_matrix && info.ne[0] > 0 &&
                 info.ne[0] % ggml_blck_size(target_type) == 0) {
                 if (ggml_quantize_requires_imatrix(target_type)) {
                     throw std::runtime_error("selected quantization requires an importance matrix");
@@ -183,6 +188,8 @@ void quantize_file(
         if (eligible_count == 0) {
             throw std::runtime_error("no eligible BF16 tensors for the selected quantization");
         }
+        const std::string profile_name = target_profile_name(target_type);
+        gguf_set_val_str(model, "acestep.converter.quantization", profile_name.c_str());
         for (const TensorInfo & tensor : tensors) {
             if (tensor.quantize) {
                 gguf_set_tensor_type(model, tensor.name.c_str(), target_type);
@@ -313,6 +320,22 @@ void quantize_file(
 
         if (quantized_count != eligible_count) {
             throw std::runtime_error("not all eligible BF16 tensors were quantized");
+        }
+        if (tensor_count > 0) {
+            const uint64_t alignment = static_cast<uint64_t>(gguf_get_alignment(model));
+            const int64_t last_idx = tensor_count - 1;
+            const uint64_t last_end = output_data_offset +
+                static_cast<uint64_t>(gguf_get_tensor_offset(model, last_idx)) +
+                static_cast<uint64_t>(gguf_get_tensor_size(model, last_idx));
+            const uint64_t rem = alignment > 0 ? (last_end - output_data_offset) % alignment : 0;
+            if (rem != 0) {
+                const size_t pad = static_cast<size_t>(alignment - rem);
+                std::vector<uint8_t> zeros(pad, 0);
+                if (!seek_file(output, last_end) ||
+                    std::fwrite(zeros.data(), 1, zeros.size(), output) != zeros.size()) {
+                    throw std::runtime_error("failed to write GGUF trailing alignment padding");
+                }
+            }
         }
         if (std::fflush(output) != 0) {
             throw std::runtime_error("failed to flush output GGUF");

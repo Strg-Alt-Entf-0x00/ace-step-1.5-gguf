@@ -187,12 +187,15 @@ static void vae_load_bias(struct ggml_tensor * dst, const GGUFModel & gf, const 
     ggml_backend_tensor_set(dst, d.data(), 0, C * sizeof(float));
 }
 
+static void vae_ggml_free(VAEGGML * m);
+
 // Load model
-static void vae_ggml_load(VAEGGML * m, const char * path) {
+static bool vae_ggml_load(VAEGGML * m, const char * path) {
+    *m           = {};
     GGUFModel gf = {};
     if (!gf_load(&gf, path)) {
         fprintf(stderr, "[VAE] FATAL: cannot load %s\n", path);
-        exit(1);
+        return false;
     }
 
     static const int strides[]   = { 10, 6, 4, 4, 2 };
@@ -246,7 +249,9 @@ static void vae_ggml_load(VAEGGML * m, const char * path) {
     m->buf         = ggml_backend_alloc_ctx_tensors(ctx, m->backend);
     if (!m->buf) {
         fprintf(stderr, "[VAE] FATAL: failed to allocate weight buffer\n");
-        exit(1);
+        gf_close(&gf);
+        vae_ggml_free(m);
+        return false;
     }
     ggml_backend_buffer_set_usage(m->buf, GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
     fprintf(stderr, "[VAE] Backend: %s, Weight buffer: %.1f MB\n", ggml_backend_name(m->backend),
@@ -282,6 +287,7 @@ static void vae_ggml_load(VAEGGML * m, const char * path) {
 
     fprintf(stderr, "[VAE] Loaded: 5 blocks, upsample=1920x, F32 activations\n");
     gf_close(&gf);
+    return true;
 }
 
 // Graph building
@@ -552,7 +558,8 @@ static int vae_ggml_decode_tiled(VAEGGML *     m,
                                  int           chunk_size = 256,
                                  int           overlap    = 64,
                                  bool (*cancel)(void *)   = nullptr,
-                                 void * cancel_data       = nullptr) {
+                                 void * cancel_data       = nullptr,
+                                 bool   release_workspace = true) {
     // Ensure positive stride (matches Python effective_overlap reduction)
     while (chunk_size - 2 * overlap <= 0 && overlap > 0) {
         overlap /= 2;
@@ -561,7 +568,9 @@ static int vae_ggml_decode_tiled(VAEGGML *     m,
     // Short sequence: decode directly
     if (T_latent <= chunk_size) {
         const int T_audio = vae_ggml_decode(m, latent, T_latent, audio_out, max_T_audio);
-        vae_ggml_release_decode_workspace(m);
+        if (release_workspace || T_audio < 0) {
+            vae_ggml_release_decode_workspace(m);
+        }
         return T_audio;
     }
 
@@ -646,7 +655,9 @@ static int vae_ggml_decode_tiled(VAEGGML *     m,
     fprintf(stderr, "[VAE] Tiled decode done: %d tiles -> T_audio=%d (%.2fs @ 48kHz)\n", num_steps, audio_write_pos,
             (float) audio_write_pos / 48000.0f);
 
-    vae_ggml_release_decode_workspace(m);
+    if (release_workspace) {
+        vae_ggml_release_decode_workspace(m);
+    }
     return audio_write_pos;
 }
 

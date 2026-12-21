@@ -40,12 +40,15 @@ struct VAEEncoder {
     std::vector<float> scratch_in;       // transposed input [2 * T_audio]
 };
 
+static void vae_enc_free(VAEEncoder * m);
+
 // Load encoder weights from the same VAE GGUF (encoder.* tensors)
-static void vae_enc_load(VAEEncoder * m, const char * path) {
+static bool vae_enc_load(VAEEncoder * m, const char * path) {
+    *m           = {};
     GGUFModel gf = {};
     if (!gf_load(&gf, path)) {
         fprintf(stderr, "[VAE-Enc] FATAL: cannot load %s\n", path);
-        exit(1);
+        return false;
     }
 
     // Encoder channel layout (mirror of decoder, bottom-up):
@@ -112,7 +115,9 @@ static void vae_enc_load(VAEEncoder * m, const char * path) {
     m->buf         = ggml_backend_alloc_ctx_tensors(ctx, m->backend);
     if (!m->buf) {
         fprintf(stderr, "[VAE-Enc] FATAL: failed to allocate weight buffer\n");
-        exit(1);
+        gf_close(&gf);
+        vae_enc_free(m);
+        return false;
     }
     ggml_backend_buffer_set_usage(m->buf, GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
     fprintf(stderr, "[VAE-Enc] Backend: %s, Weight buffer: %.1f MB\n", ggml_backend_name(m->backend),
@@ -154,6 +159,7 @@ static void vae_enc_load(VAEEncoder * m, const char * path) {
 
     fprintf(stderr, "[VAE-Enc] Loaded: 5 blocks, downsample=1920x, F32 activations\n");
     gf_close(&gf);
+    return true;
 }
 
 // Build encoder graph: audio [T_audio, 2] -> [T_latent, 128]

@@ -2,16 +2,22 @@
 #include "dit-graph.h"
 #include "ggml-cpu.h"
 #include "gguf-weights.h"
+#include "gguf.h"
 #include "graph-arena.h"
 #include "profile.h"
+#include "qwen3-lm.h"
 #include "sampling.h"
 #include "static-graph.h"
+#include "vae-enc.h"
+#include "vae.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <iostream>
 #include <limits>
 #include <random>
@@ -550,6 +556,290 @@ bool test_sampling_and_duration_guards() {
     return true;
 }
 
+bool init_synthetic_qw3lm(Qwen3LM& m, ggml_backend_t cpu, uint32_t seed) {
+    std::memset(&m, 0, sizeof(m));
+    m.cfg.vocab_size            = 32;
+    m.cfg.hidden_size           = 16;
+    m.cfg.intermediate_size     = 32;
+    m.cfg.n_heads               = 2;
+    m.cfg.n_kv_heads            = 2;
+    m.cfg.head_dim              = 8;
+    m.cfg.n_layers              = 1;
+    m.cfg.rope_theta            = 10000.0f;
+    m.cfg.rms_norm_eps          = 1e-6f;
+    m.cfg.tie_embeddings        = true;
+    m.cfg.max_seq_len           = 32;
+    m.cfg.native_context_length = 32;
+
+    m.backend        = cpu;
+    m.cpu_backend    = cpu;
+    m.use_flash_attn = false;
+    m.clamp_fp16     = false;
+    ggml_backend_t backends[1] = {cpu};
+    m.sched = ggml_backend_sched_new(backends, nullptr, 1, QW3LM_GRAPH_NODES, false, true);
+    if (!m.sched) return false;
+    if (!graph_arena_init(&m.arena_prefill, QW3LM_GRAPH_NODES) ||
+        !graph_arena_init(&m.arena_decode, QW3LM_GRAPH_NODES) ||
+        !graph_arena_init(&m.arena_batch, QW3LM_GRAPH_NODES)) {
+        return false;
+    }
+
+    const int H = m.cfg.hidden_size;
+    const int I = m.cfg.intermediate_size;
+    const int V = m.cfg.vocab_size;
+    const int D = m.cfg.head_dim;
+
+    wctx_init(&m.wctx, 32);
+    auto make_w = [&](int64_t ne0, int64_t ne1 = 0) -> ggml_tensor* {
+        if (ne1 > 0) return ggml_new_tensor_2d(m.wctx.ctx, GGML_TYPE_F32, ne0, ne1);
+        return ggml_new_tensor_1d(m.wctx.ctx, GGML_TYPE_F32, ne0);
+    };
+
+    m.embed_tokens = make_w(H, V);
+    m.final_norm   = make_w(H);
+    Qwen3Layer& ly = m.layers[0];
+    ly.input_layernorm     = make_w(H);
+    ly.post_attn_layernorm = make_w(H);
+    ly.q_proj              = make_w(H, H);
+    ly.k_proj              = make_w(H, H);
+    ly.v_proj              = make_w(H, H);
+    ly.o_proj              = make_w(H, H);
+    ly.q_norm              = make_w(D);
+    ly.k_norm              = make_w(D);
+    ly.gate_proj           = make_w(H, I);
+    ly.up_proj             = make_w(H, I);
+    ly.down_proj           = make_w(I, H);
+
+    if (!wctx_alloc(&m.wctx, cpu)) return false;
+
+    std::mt19937 rng(seed);
+    std::uniform_real_distribution<float> dist(-0.15f, 0.15f);
+    for (ggml_tensor* t = ggml_get_first_tensor(m.wctx.ctx); t; t = ggml_get_next_tensor(m.wctx.ctx, t)) {
+        std::vector<float> vals((size_t) ggml_nelements(t));
+        for (float& v : vals) v = dist(rng);
+        ggml_backend_tensor_set(t, vals.data(), 0, vals.size() * sizeof(float));
+    }
+
+    if (!qw3lm_alloc_kv_cache(&m, 4)) return false;
+    return m.kv_buf != nullptr;
+}
+
+void free_synthetic_qw3lm(Qwen3LM& m) {
+    static_graph_release(&m.decode_graph.graph, m.sched);
+    static_graph_release(&m.batch_graph.graph, m.sched);
+    graph_arena_free(&m.arena_prefill);
+    graph_arena_free(&m.arena_decode);
+    graph_arena_free(&m.arena_batch);
+    if (m.kv_buf) ggml_backend_buffer_free(m.kv_buf);
+    if (m.kv_ctx) ggml_free(m.kv_ctx);
+    wctx_free(&m.wctx);
+    if (m.sched) ggml_backend_sched_free(m.sched);
+}
+
+bool test_qw3lm_non_contiguous_batch_and_cache_keys() {
+    ggml_backend_t cpu = ggml_backend_cpu_init();
+    if (!cpu) return fail("ggml_backend_cpu_init returned null");
+
+    Qwen3LM m_test{};
+    Qwen3LM m_ref{};
+    if (!init_synthetic_qw3lm(m_test, cpu, 99) || !init_synthetic_qw3lm(m_ref, cpu, 99)) {
+        free_synthetic_qw3lm(m_test);
+        free_synthetic_qw3lm(m_ref);
+        ggml_backend_free(cpu);
+        return fail("failed to initialize synthetic Qwen3LM");
+    }
+
+    const int V = m_test.cfg.vocab_size;
+    std::vector<float> lgt_tmp(V);
+
+    // Prefill 4 distinct sequences into sets 0, 1, 2, 3
+    const int p0[3] = {1, 4, 7};
+    const int p1[2] = {2, 5};
+    const int p2[4] = {3, 6, 9, 12};
+    const int p3[2] = {8, 11};
+    qw3lm_forward(&m_test, p0, 3, 0, lgt_tmp.data());
+    qw3lm_forward(&m_test, p1, 2, 1, lgt_tmp.data());
+    qw3lm_forward(&m_test, p2, 4, 2, lgt_tmp.data());
+    qw3lm_forward(&m_test, p3, 2, 3, lgt_tmp.data());
+
+    qw3lm_forward(&m_ref, p0, 3, 0, lgt_tmp.data());
+    qw3lm_forward(&m_ref, p1, 2, 1, lgt_tmp.data());
+    qw3lm_forward(&m_ref, p2, 4, 2, lgt_tmp.data());
+    qw3lm_forward(&m_ref, p3, 2, 3, lgt_tmp.data());
+
+    // 1. Non-contiguous batch {0, 2}: must match independent forwards AND leave sets {1, 3} untouched!
+    const int non_contig_tokens[2] = {13, 15};
+    const int non_contig_sets[2]   = {0, 2};
+    std::vector<float> batch_out(2 * V);
+    qw3lm_forward_batch(&m_test, non_contig_tokens, non_contig_sets, 2, batch_out.data());
+
+    std::vector<float> ref0(V), ref2(V);
+    qw3lm_forward(&m_ref, &non_contig_tokens[0], 1, 0, ref0.data());
+    qw3lm_forward(&m_ref, &non_contig_tokens[1], 1, 2, ref2.data());
+
+    float max_diff = 0.0f;
+    for (int i = 0; i < V; ++i) {
+        max_diff = (std::max)(max_diff, std::abs(batch_out[i] - ref0[i]));
+        max_diff = (std::max)(max_diff, std::abs(batch_out[V + i] - ref2[i]));
+    }
+    if (max_diff > 1e-4f) {
+        free_synthetic_qw3lm(m_test);
+        free_synthetic_qw3lm(m_ref);
+        ggml_backend_free(cpu);
+        return fail("non-contiguous qw3lm_forward_batch {0,2} diverged from scalar forward: " + std::to_string(max_diff));
+    }
+
+    // Verify untouched set 1 still matches reference
+    const int tok1 = 17;
+    std::vector<float> test1(V), ref1(V);
+    qw3lm_forward(&m_test, &tok1, 1, 1, test1.data());
+    qw3lm_forward(&m_ref, &tok1, 1, 1, ref1.data());
+    max_diff = 0.0f;
+    for (int i = 0; i < V; ++i) max_diff = (std::max)(max_diff, std::abs(test1[i] - ref1[i]));
+    if (max_diff > 1e-4f) {
+        free_synthetic_qw3lm(m_test);
+        free_synthetic_qw3lm(m_ref);
+        ggml_backend_free(cpu);
+        return fail("unreferenced KV set 1 was corrupted by non-contiguous batch {0,2}: " + std::to_string(max_diff));
+    }
+
+    // 2. Compact KV slot 2 -> slot 1 (plus self-copy 0 -> 0) and run contiguous batch {0, 1}
+    qw3lm_copy_kv(&m_test, 0, 0);
+    qw3lm_copy_kv(&m_test, 2, 1);
+    const int compact_tokens[2] = {19, 21};
+    const int compact_sets[2]   = {0, 1};
+    qw3lm_forward_batch(&m_test, compact_tokens, compact_sets, 2, batch_out.data());
+    qw3lm_forward(&m_ref, &compact_tokens[0], 1, 0, ref0.data());
+    qw3lm_forward(&m_ref, &compact_tokens[1], 1, 2, ref2.data());
+    max_diff = 0.0f;
+    for (int i = 0; i < V; ++i) {
+        max_diff = (std::max)(max_diff, std::abs(batch_out[i] - ref0[i]));
+        max_diff = (std::max)(max_diff, std::abs(batch_out[V + i] - ref2[i]));
+    }
+    if (max_diff > 1e-4f) {
+        free_synthetic_qw3lm(m_test);
+        free_synthetic_qw3lm(m_ref);
+        ggml_backend_free(cpu);
+        return fail("compacted KV batch {0,1} diverged from reference {0,2}: " + std::to_string(max_diff));
+    }
+
+    // 3. Cache key invalidation when clamp_fp16 toggles
+    const int tok_next = 23;
+    qw3lm_forward(&m_test, &tok_next, 1, 0, lgt_tmp.data());
+    if (!m_test.decode_graph.built || m_test.decode_graph.key_clamp_fp16 != false) {
+        free_synthetic_qw3lm(m_test);
+        free_synthetic_qw3lm(m_ref);
+        ggml_backend_free(cpu);
+        return fail("decode_graph cache did not record initial clamp_fp16=false");
+    }
+    m_test.clamp_fp16 = true;
+    qw3lm_forward(&m_test, &tok_next, 1, 0, lgt_tmp.data());
+    qw3lm_forward_batch(&m_test, compact_tokens, compact_sets, 2, batch_out.data());
+    if (!m_test.decode_graph.built || m_test.decode_graph.key_clamp_fp16 != true ||
+        !m_test.batch_graph.built || m_test.batch_graph.key_clamp_fp16 != true) {
+        free_synthetic_qw3lm(m_test);
+        free_synthetic_qw3lm(m_ref);
+        ggml_backend_free(cpu);
+        return fail("LM graph caches did not invalidate and rebuild when clamp_fp16 changed");
+    }
+
+    free_synthetic_qw3lm(m_test);
+    free_synthetic_qw3lm(m_ref);
+    ggml_backend_free(cpu);
+    return true;
+}
+
+bool test_vae_load_failure_and_q8_f32_dequant() {
+    // 1. Missing GGUF must return false cleanly (must not call exit())
+    VAEGGML vae{};
+    VAEEncoder enc{};
+    const std::string missing_path = "/nonexistent_acestep_dir/does_not_exist_vae.gguf";
+    if (vae_ggml_load(&vae, missing_path.c_str())) {
+        vae_ggml_free(&vae);
+        return fail("vae_ggml_load unexpectedly succeeded on missing path");
+    }
+    if (vae_enc_load(&enc, missing_path.c_str())) {
+        vae_enc_free(&enc);
+        return fail("vae_enc_load unexpectedly succeeded on missing path");
+    }
+
+    // 2. Q8_0 1D tensor dequantization in gf_load_tensor_f32
+    const auto suffix = std::chrono::steady_clock::now().time_since_epoch().count();
+    const auto tmp_path = std::filesystem::temp_directory_path() /
+                          ("acestep-q8-f32-test-" + std::to_string(suffix) + ".gguf");
+
+    constexpr int64_t N = 64;
+    std::vector<float> orig(N);
+    for (int64_t i = 0; i < N; ++i) {
+        orig[i] = -2.0f + 4.0f * (float) i / (float) (N - 1);
+    }
+
+    ggml_init_params tp{ggml_tensor_overhead() * 4 + 4096, nullptr, false};
+    ggml_context* tctx = ggml_init(tp);
+    ggml_tensor* q8_t = ggml_new_tensor_1d(tctx, GGML_TYPE_Q8_0, N);
+    ggml_set_name(q8_t, "norm.weight");
+    const ggml_type_traits* traits = ggml_get_type_traits(GGML_TYPE_Q8_0);
+    traits->from_float_ref(orig.data(), q8_t->data, N);
+
+    gguf_context* gctx = gguf_init_empty();
+    gguf_set_val_str(gctx, "general.architecture", "acestep-lm");
+    gguf_set_val_u32(gctx, "acestep-lm.context_length", 4096);
+    gguf_add_tensor(gctx, q8_t);
+    const std::string path_str = tmp_path.string();
+    const bool wrote = gguf_write_to_file(gctx, path_str.c_str(), false);
+    gguf_free(gctx);
+    ggml_free(tctx);
+    if (!wrote) {
+        std::error_code ec;
+        std::filesystem::remove(tmp_path, ec);
+        return fail("failed to write temporary Q8_0 GGUF");
+    }
+
+    GGUFModel gf{};
+    if (!gf_load(&gf, path_str.c_str())) {
+        std::error_code ec;
+        std::filesystem::remove(tmp_path, ec);
+        return fail("gf_load failed on temporary Q8_0 GGUF");
+    }
+
+    // Verify native converter context length key is picked up
+    const int max_dur = gf_get_max_duration(gf);
+    if (max_dur != 719) {
+        gf_close(&gf);
+        std::error_code ec;
+        std::filesystem::remove(tmp_path, ec);
+        return fail("gf_get_max_duration did not read acestep-lm.context_length (got " + std::to_string(max_dur) + ")");
+    }
+
+    ggml_backend_t cpu = ggml_backend_cpu_init();
+    WeightCtx wctx{};
+    wctx_init(&wctx, 4);
+    ggml_tensor* dst = gf_load_tensor_f32(&wctx, gf, "norm.weight");
+    bool ok = (dst != nullptr && dst->type == GGML_TYPE_F32 && wctx_alloc(&wctx, cpu));
+    if (ok) {
+        std::vector<float> got(N);
+        ggml_backend_tensor_get(dst, got.data(), 0, got.size() * sizeof(float));
+        float max_err = 0.0f;
+        for (int64_t i = 0; i < N; ++i) {
+            max_err = (std::max)(max_err, std::abs(got[i] - orig[i]));
+        }
+        if (max_err > 0.05f) {
+            ok = false;
+        }
+    }
+
+    wctx_free(&wctx);
+    gf_close(&gf);
+    if (cpu) ggml_backend_free(cpu);
+    std::error_code ec;
+    std::filesystem::remove(tmp_path, ec);
+
+    if (!ok) {
+        return fail("gf_load_tensor_f32 failed to dequantize Q8_0 1D tensor to F32");
+    }
+    return true;
+}
+
 }  // namespace
 
 int main() {
@@ -558,6 +848,8 @@ int main() {
     if (!test_dit_graph_debug_outputs_and_mask_elision()) return 1;
     if (!test_audio_resample_polyphase_sinc()) return 1;
     if (!test_sampling_and_duration_guards()) return 1;
+    if (!test_qw3lm_non_contiguous_batch_and_cache_keys()) return 1;
+    if (!test_vae_load_failure_and_q8_f32_dequant()) return 1;
     std::cout << "PASS: test_graph_optimizations\n";
     return 0;
 }

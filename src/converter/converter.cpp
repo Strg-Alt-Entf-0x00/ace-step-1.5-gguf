@@ -626,8 +626,12 @@ std::optional<std::vector<float>> read_silence_latent(const fs::path &path) {
         input.read(name.data(), static_cast<std::streamsize>(name.size()));
         if (!input) fail(path, "truncated ZIP filename");
         if (name.ends_with("/data/0") || name == "data/0") {
+            constexpr std::uint64_t expected_bytes = 64ull * 15000ull * sizeof(float);
             if (method != 0 && method != 8) {
                 fail(path, "unsupported compression method for silence_latent.pt");
+            }
+            if (static_cast<std::uint64_t>(local_offset) + 30ull > static_cast<std::uint64_t>(length)) {
+                fail(path, "invalid ZIP local file header offset");
             }
             input.seekg(static_cast<std::streamoff>(local_offset), std::ios::beg);
             std::array<unsigned char, 30> local{};
@@ -638,14 +642,21 @@ std::optional<std::vector<float>> read_silence_latent(const fs::path &path) {
             const auto local_name_size = read_u16(local.data() + 26);
             const auto local_extra_size = read_u16(local.data() + 28);
             const auto data_offset = static_cast<std::uint64_t>(local_offset) + 30 + local_name_size + local_extra_size;
+            if (data_offset > static_cast<std::uint64_t>(length) ||
+                static_cast<std::uint64_t>(compressed_size) > static_cast<std::uint64_t>(length) - data_offset) {
+                fail(path, "truncated silence_latent.pt tensor");
+            }
+            if (method == 0 && compressed_size != expected_bytes) {
+                fail(path, "silence latent must contain exactly 64x15000 float32 values");
+            }
+            if (method == 8 && uncompressed_size != expected_bytes) {
+                fail(path, "silence latent must contain exactly 64x15000 float32 values");
+            }
             input.seekg(static_cast<std::streamoff>(data_offset), std::ios::beg);
             std::vector<unsigned char> compressed(compressed_size);
             input.read(reinterpret_cast<char *>(compressed.data()), static_cast<std::streamsize>(compressed.size()));
             if (!input) fail(path, "truncated silence_latent.pt tensor");
             if (method == 0) {
-                if (compressed.size() != 64ull * 15000ull * sizeof(float)) {
-                    fail(path, "silence latent must contain exactly 64x15000 float32 values");
-                }
                 std::vector<float> transposed(64ull * 15000ull);
                 for (std::size_t row = 0; row < 15000; ++row) {
                     for (std::size_t column = 0; column < 64; ++column) {
@@ -668,9 +679,6 @@ std::optional<std::vector<float>> read_silence_latent(const fs::path &path) {
             inflateEnd(&stream);
             if (status != Z_STREAM_END || stream.total_out != uncompressed_size) {
                 fail(path, "cannot decompress silence_latent.pt tensor");
-            }
-            if (output.size() != 64ull * 15000ull * sizeof(float)) {
-                fail(path, "silence latent must contain exactly 64x15000 float32 values");
             }
             std::vector<float> transposed(64ull * 15000ull);
             for (std::size_t row = 0; row < 15000; ++row) {
@@ -773,14 +781,12 @@ std::vector<float> decode_float_values(const std::vector<unsigned char> &raw, co
     return values;
 }
 
-void fp32_to_bf16_truncate(const std::vector<float> &values, std::vector<unsigned char> &output) {
+void fp32_to_bf16_round(const std::vector<float> &values, std::vector<unsigned char> &output) {
     output.resize(values.size() * sizeof(ggml_bf16_t));
-    for (std::size_t i = 0; i < values.size(); ++i) {
-        std::uint32_t bits = 0;
-        std::memcpy(&bits, &values[i], sizeof(bits));
-        const auto truncated = static_cast<std::uint16_t>(bits >> 16);
-        std::memcpy(output.data() + i * sizeof(truncated), &truncated, sizeof(truncated));
-    }
+    ggml_fp32_to_bf16_row(
+        values.data(),
+        reinterpret_cast<ggml_bf16_t *>(output.data()),
+        static_cast<std::int64_t>(values.size()));
 }
 
 std::uint64_t source_element_size(const std::string &dtype) {
@@ -852,7 +858,7 @@ void write_tensor_data(
                     reinterpret_cast<ggml_fp16_t *>(converted.data()),
                     static_cast<std::int64_t>(values.size()));
             } else {
-                fp32_to_bf16_truncate(values, converted);
+                fp32_to_bf16_round(values, converted);
             }
         }
         if (written > output_size || converted.size() > output_size - written ||
@@ -900,6 +906,11 @@ void set_tensor_type(
             tensor.name + ": kept BF16 (row size is not divisible by " + std::to_string(block) + ")");
         tensor.output_type = GGML_TYPE_BF16;
         return;
+    }
+    if (ggml_quantize_requires_imatrix(target)) {
+        throw std::runtime_error(
+            "selected quantization '" + std::string(converter_quantization_name(quantization)) +
+            "' requires an importance matrix");
     }
     tensor.output_type = target;
 }
@@ -1042,6 +1053,10 @@ ConverterResult convert_model_impl(
 
     std::vector<TensorInfo> tensors;
     std::size_t total_source_tensors = 0;
+    const auto target_type = ggml_quantization_type(quantization);
+    const bool precision_profile = target_type == GGML_TYPE_F32 ||
+        target_type == GGML_TYPE_F16 || target_type == GGML_TYPE_BF16;
+    std::size_t quantized_tensor_count = 0;
     for (auto &file : files) {
         total_source_tensors += file.tensors.size();
         for (auto &tensor : file.tensors) {
@@ -1050,8 +1065,17 @@ ConverterResult convert_model_impl(
             if (std::string_view(model.role) == "dit" && tensor.name == "null_condition_emb") {
                 tensor.output_type = GGML_TYPE_BF16;
             }
+            if (!precision_profile && tensor.output_type == target_type) {
+                ++quantized_tensor_count;
+            }
             tensors.push_back(std::move(tensor));
         }
+    }
+    if (!precision_profile && quantized_tensor_count == 0) {
+        throw std::runtime_error(
+            "no eligible tensors for quantization '" +
+            std::string(converter_quantization_name(quantization)) +
+            "' in model '" + std::string(model.name) + "'");
     }
     std::sort(tensors.begin(), tensors.end(), [](const auto &left, const auto &right) {
         return left.output_name < right.output_name;
@@ -1169,6 +1193,23 @@ ConverterResult convert_model_impl(
                 throw std::runtime_error("failed to write silence_latent tensor");
             }
         }
+        const auto total_gguf_tensors = gguf_get_n_tensors(gguf);
+        if (total_gguf_tensors > 0) {
+            const auto alignment = static_cast<std::uint64_t>(gguf_get_alignment(gguf));
+            const auto last_idx = total_gguf_tensors - 1;
+            const auto last_end = data_offset +
+                static_cast<std::uint64_t>(gguf_get_tensor_offset(gguf, last_idx)) +
+                static_cast<std::uint64_t>(gguf_get_tensor_size(gguf, last_idx));
+            const auto rem = alignment > 0 ? (last_end - data_offset) % alignment : 0;
+            if (rem != 0) {
+                const auto pad = static_cast<std::size_t>(alignment - rem);
+                std::vector<std::uint8_t> zeros(pad, 0);
+                if (!seek_file(output, last_end) ||
+                    std::fwrite(zeros.data(), 1, zeros.size(), output) != zeros.size()) {
+                    throw std::runtime_error("failed to write GGUF trailing alignment padding");
+                }
+            }
+        }
         if (std::fflush(output) != 0) {
             throw std::runtime_error("failed to flush GGUF output");
         }
@@ -1208,9 +1249,10 @@ ConverterResult convert_model_impl(
         fs::remove(temporary_path, error);
         throw;
     }
+    const std::size_t written_tensor_count = total_source_tensors + (silence_latent ? 1u : 0u);
     log_message(logger, ConverterLogLevel::info,
-        "converted " + std::to_string(total_source_tensors) + " tensors to " + path_utf8(output_path));
-    return {output_path, true, total_source_tensors};
+        "converted " + std::to_string(written_tensor_count) + " tensors to " + path_utf8(output_path));
+    return {output_path, true, written_tensor_count};
 }
 
 } // namespace
