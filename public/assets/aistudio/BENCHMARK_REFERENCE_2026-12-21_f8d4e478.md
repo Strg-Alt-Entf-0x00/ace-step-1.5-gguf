@@ -44,6 +44,44 @@ Case: `benchmarks/cases/text2music-turbo-thinking-30s.json`
 | studio | 65.295 s | 62.848–67.407 s | 10.957 s | 10.932–11.036 s |
 | xl-studio | 95.341 s | 94.607–97.627 s | 15.532 s | 15.330–15.581 s |
 
+## Extended CUDA quantization and Base-CFG matrix
+
+Each case used one warmup and three measured runs, seed `20250417`, CUDA
+graphs, and flash attention. The Turbo cases use the 8-step Turbo request.
+The quantization sweep keeps the recommended stack's 1.7B Q8_0 LM, 0.6B Q8_0
+text encoder, and BF16 VAE fixed while varying only the Turbo DiT.
+Base-CFG cases use 50 inference steps, guidance 7, and shift 3; the 30-second
+case enables Thinking. Output duration reflects the actual generated audio.
+
+| DiT/profile | Case | Median | Range | Warmup | Output duration | Peak | RMS |
+|---|---|---:|---:|---:|---:|---:|---:|
+| Turbo Q4_K | Turbo 10 s | 0.524 s | 0.523–0.525 s | 5.186 s | 10.0 s | 0.891251 | 0.108492 |
+| Turbo Q4_K | Turbo Thinking 30 s | 7.205 s | 7.152–7.241 s | 9.488 s | 29.6 s | 0.891251 | 0.167209 |
+| Turbo Q8_0 | Turbo 10 s | 0.519 s | 0.516–0.522 s | 3.800 s | 10.0 s | 0.891251 | 0.121824 |
+| Turbo Q8_0 | Turbo Thinking 30 s | 8.981 s | 8.509–9.141 s | 8.624 s | 29.6 s | 0.891251 | 0.201728 |
+| Turbo BF16 | Turbo 10 s | 0.592 s | 0.587–0.603 s | 12.867 s | 10.0 s | 0.891251 | 0.137692 |
+| Turbo BF16 | Turbo Thinking 30 s | 11.551 s | 11.176–12.913 s | 13.496 s | 29.6 s | 0.891251 | 0.219840 |
+| Base Q8_0 (Studio) | Base-CFG 10 s | 2.315 s | 2.308–2.320 s | 9.408 s | 10.0 s | 0.891251 | 0.278890 |
+| Base Q8_0 (Studio) | Base-CFG Thinking 30 s | 40.705 s | 39.331–43.051 s | 31.844 s | 29.6 s | 0.891251 | 0.202867 |
+| XL-Base Q8_0 (XL-Studio) | Base-CFG 10 s | 4.759 s | 4.727–5.676 s | 20.670 s | 10.0 s | 0.891251 | 0.218639 |
+| XL-Base Q8_0 (XL-Studio) | Base-CFG Thinking 30 s | 50.851 s | 50.658–51.130 s | 46.959 s | 29.6 s | 0.891251 | 0.183034 |
+
+All 30 measured runs had zero non-finite and zero clipped samples. The three
+measured runs per case produced identical PCM. Peak and RMS are the per-run
+values; repeated runs within a case were identical.
+
+| Case/profile | Raw report |
+|---|---|
+| Turbo Q4_K 10 s / 30 s | `20261221T212639001Z.json`, `20261221T212651393Z.json` |
+| Turbo Q8_0 10 s / 30 s | `20261221T212727173Z.json`, `20261221T212738436Z.json` |
+| Turbo BF16 10 s / 30 s | `20261221T212819311Z.json`, `20261221T212841972Z.json` |
+| Base Q8_0 (Studio) 10 s / 30 s | `20261221T212939189Z.json`, `20261221T213011204Z.json` |
+| XL-Base Q8_0 (XL-Studio) 10 s / 30 s | `20261221T213300638Z.json`, `20261221T213346723Z.json` |
+
+Base-CFG cases: `benchmarks/cases/text2music-base-cfg-10s.json` and
+`benchmarks/cases/text2music-base-cfg-thinking-30s.json`. The raw reports are
+retained with the machine-local final-validation evidence.
+
 ## Native report files
 
 The report files retain build revision, backend, model SHA-256 hashes, request
@@ -83,10 +121,11 @@ the VAE default and Q8_0 remains the validated mixed-format compatibility path.
 
 ## Output validity
 
-For the final 16 benchmark reports and 48 measured run entries:
+For the original 16 stack reports and the 10 extended CUDA reports (26 reports,
+78 measured run entries total):
 
-- 48/48 measured runs had zero clipped samples.
-- 48/48 measured runs had zero non-finite samples.
+- 78/78 measured runs had zero clipped samples.
+- 78/78 measured runs had zero non-finite samples.
 - All requests completed with finite PCM output.
 - Audio quality was not assessed in the benchmark matrix.
 

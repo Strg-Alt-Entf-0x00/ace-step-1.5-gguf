@@ -409,9 +409,40 @@ installed locally, run [`benchmarks/run_model_stack_matrix.ps1`](benchmarks/run_
 | studio | 15.985 s | 65.295 s | 0.671 s | 10.957 s |
 | xl-studio | 32.246 s | 95.341 s | 1.063 s | 15.532 s |
 
-The 16 measured outputs reported zero clipped samples and zero non-finite
-samples in their benchmark audio metrics. The matrix used the native
-GGML-backed tools; no Python converter is part of the final build or workflow.
+The 48 measured runs across the 16 stack benchmark reports had zero clipped
+samples and zero non-finite samples in their audio metrics. The matrix used
+the native GGML-backed tools; no Python converter is part of the final build
+or workflow.
+
+### Extended CUDA quantization and Base-CFG coverage
+
+Additional CUDA runs isolated the recommended Turbo DiT quantization and
+measured Studio/XL-Studio with a representative 50-step Base-CFG request.
+Each configuration used one warmup and three measured runs. The Base-CFG cases
+use guidance 7 and shift 3; 30-second cases enable Thinking. These are separate
+requests from the 8-step Turbo stack table above. In the Turbo quantization
+sweep, the recommended stack's LM, text encoder, and VAE were unchanged; only
+the Turbo DiT quantization varied.
+
+| DiT profile | Request | Median | Range |
+| --- | --- | ---: | ---: |
+| Turbo Q4_K | 10 s Turbo | 0.524 s | 0.523–0.525 s |
+| Turbo Q4_K | 30 s Turbo Thinking | 7.205 s | 7.152–7.241 s |
+| Turbo Q8_0 | 10 s Turbo | 0.519 s | 0.516–0.522 s |
+| Turbo Q8_0 | 30 s Turbo Thinking | 8.981 s | 8.509–9.141 s |
+| Turbo BF16 | 10 s Turbo | 0.592 s | 0.587–0.603 s |
+| Turbo BF16 | 30 s Turbo Thinking | 11.551 s | 11.176–12.913 s |
+| Base Q8_0 (Studio) | 10 s Base-CFG | 2.315 s | 2.308–2.320 s |
+| Base Q8_0 (Studio) | 30 s Base-CFG Thinking | 40.705 s | 39.331–43.051 s |
+| XL-Base Q8_0 (XL-Studio) | 10 s Base-CFG | 4.759 s | 4.727–5.676 s |
+| XL-Base Q8_0 (XL-Studio) | 30 s Base-CFG Thinking | 50.851 s | 50.658–51.130 s |
+
+All 30 measured outputs were finite and unclipped; each run within a
+configuration produced identical PCM. The detailed audio metrics and local
+report identifiers are recorded in the benchmark reference. The Base-CFG
+requests are defined in [`text2music-base-cfg-10s.json`](benchmarks/cases/text2music-base-cfg-10s.json)
+and [`text2music-base-cfg-thinking-30s.json`](benchmarks/cases/text2music-base-cfg-thinking-30s.json).
+These measurements do not establish subjective audio quality.
 
 ### Comparison with earlier project measurements
 

@@ -13,6 +13,8 @@ $projectRoot = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot ".."))
 $runner = Join-Path $PSScriptRoot "run_native.ps1"
 $case10 = Join-Path $PSScriptRoot "cases\text2music-turbo.json"
 $case30 = Join-Path $PSScriptRoot "cases\text2music-turbo-thinking-30s.json"
+$baseCase10 = Join-Path $PSScriptRoot "cases\text2music-base-cfg-10s.json"
+$baseCase30 = Join-Path $PSScriptRoot "cases\text2music-base-cfg-thinking-30s.json"
 $models = Join-Path $projectRoot ".models\gguf"
 
 $backends = @(
@@ -80,5 +82,17 @@ foreach ($backend in $backends) {
             -LmModel $stack.lm -TextEncoderModel $stack.text -DitModel $stack.dit -VaeModel $stack.vae `
             -Case $case30 -Residency strict -Runs $Runs -WarmupRuns $WarmupRuns
         if ($LASTEXITCODE -ne 0) { throw "$($backend.name)/$($stack.name) 30s benchmark failed" }
+
+        if ($stack.name -in @("studio", "xl-studio")) {
+            & $runner -BenchmarkExe $backend.exe `
+                -LmModel $stack.lm -TextEncoderModel $stack.text -DitModel $stack.dit -VaeModel $stack.vae `
+                -Case $baseCase10 -Residency keep-loaded -Runs $Runs -WarmupRuns $WarmupRuns
+            if ($LASTEXITCODE -ne 0) { throw "$($backend.name)/$($stack.name) 10s base-CFG benchmark failed" }
+
+            & $runner -BenchmarkExe $backend.exe `
+                -LmModel $stack.lm -TextEncoderModel $stack.text -DitModel $stack.dit -VaeModel $stack.vae `
+                -Case $baseCase30 -Residency strict -Runs $Runs -WarmupRuns $WarmupRuns
+            if ($LASTEXITCODE -ne 0) { throw "$($backend.name)/$($stack.name) 30s base-CFG benchmark failed" }
+        }
     }
 }
