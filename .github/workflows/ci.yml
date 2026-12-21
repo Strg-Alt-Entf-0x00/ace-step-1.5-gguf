@@ -19,19 +19,3 @@ jobs:
       - name: Configure, build, test, install, and package
         shell: pwsh
         run: ./build.ps1 -Profile CPU
-
-  python-converter-tests:
-    name: Python converter tests
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-
-      - name: Install converter test dependencies
-        run: python -m pip install -r tools-py/acestep_models_converter/requirements.txt
-
-      - name: Run converter tests
-        run: python -m unittest discover -s tests/python -p 'test_*.py'

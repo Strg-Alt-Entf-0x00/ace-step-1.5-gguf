@@ -78,14 +78,6 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1 `
   -DitModel "acestep-v15-turbo-Q8_0.gguf"
 ```
 
-The Python converter tests use the converter's declared dependencies and can
-be run separately:
-
-```powershell
-python -m pip install -r tools-py\acestep_models_converter\requirements.txt
-python -m unittest discover -s tests\python -p "test_*.py"
-```
-
 ## Install and consume
 
 Install the library and its CMake package:
@@ -155,12 +147,10 @@ application.
 ## Download original checkpoints and convert
 
 The Python model downloader fetches source assets from the ACE-Step Hugging Face
-repositories. It does not redistribute weights. Install the optional tool
-dependencies separately: the downloader uses
-`tools-py/acestep_models_downloader/requirements.txt`, and the converter uses
-`tools-py/acestep_models_converter/requirements.txt`. Their Windows batch wrappers
-create separate virtual environments in their respective folders and install
-only that tool's dependencies.
+repositories. It does not redistribute weights. Install its optional
+dependencies separately from
+`tools-py/acestep_models_downloader/requirements.txt`. The Windows batch wrapper
+creates an isolated virtual environment in its tool folder.
 
 Download the configured model catalog:
 
@@ -168,31 +158,21 @@ Download the configured model catalog:
 tools-py\acestep_download_models_py.bat --model all
 ```
 
-The catalog includes runtime checkpoints and auxiliary assets. The converter
-supports these 14 runtime components: the 0.6B, 1.7B, and 4B LMs; Turbo, Base,
-SFT, Shift1, Shift3, Continuous, XL-Base, XL-SFT, and XL-Turbo DiTs; the
-Qwen3-Embedding text encoder; and the VAE. Diffusers snapshots, LoRAs,
-captioning/transcription models, and other auxiliary assets remain in their
-original format.
+The catalog includes runtime checkpoints and auxiliary assets. Conversion,
+including presets, is provided by the native C++ converter and quantizer.
 
-Convert all supported checkpoints to BF16:
+Convert all supported checkpoints to BF16 or Q8_0:
 
 ```powershell
-tools-py\acestep_convert_all_models.bat --model all
+.dist\CPU\Release\bin\acestep-gguf-convert.exe --model all --quantization bf16
+.dist\CPU\Release\bin\acestep-gguf-convert.exe --model all --quantization q8_0
 ```
 
-For the Q8_0 baseline used by the model-backed test matrix, run:
+For a preset bundle, build the native tools and run:
 
 ```powershell
-tools-py\acestep_convert_all_models.bat --model all --quantization q8_0
-```
-
-For ready-to-use bundles with per-component formats, download the matching
-official checkpoints first, then convert a preset:
-
-```powershell
-tools-py\acestep_download_models_py.bat --model core
-tools-py\acestep_convert_all_models.bat --preset recommended
+powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1 -Profile CPU
+.builds\CPU\Release\bin\Release\acestep-gguf-convert.exe --preset recommended
 ```
 
 The `studio` preset additionally needs `lm-4B` and `dit-base`;
@@ -222,7 +202,7 @@ and these uniform tensor quantizations: `bf16`, `q8_0`, `q4_k`, `q5_k`, and
 `q6_k`. `Q4_K` and `Q5_K` are not the
 mixed `Q4_K_M` and `Q5_K_M` schemes. Unsupported Safetensors dtypes fail
 explicitly rather than producing a partial model. Q8_0 is quantized by the
-Python converter; K-quant formats use the bundled native ggml tool.
+native C++ converter; K-quant formats use the bundled native ggml tool.
 
 ### Q8_0 conversion integrity record
 
@@ -290,23 +270,20 @@ if (!std::filesystem::exists(*output)) {
 `convert_model` also returns the output path and whether it converted or reused
 an existing file; it validates an existing GGUF's model and precision before
 reusing it, and accepts log and progress callbacks for application UI.
-Its model catalog and presets match the Python converter, and it handles
-tokenizer/config metadata, BF16/F16/F32 Safetensors, and BF16, Q8_0, Q4_K,
-Q5_K, and Q6_K output types. Quantization runs directly through ggml.
+Its model catalog and presets handle tokenizer/config metadata,
+BF16/F16/F32 Safetensors, and BF16, Q8_0, Q4_K, Q5_K, and Q6_K output types.
+Quantization runs directly through ggml.
 The native API and CLI additionally support explicit F16/F32 storage and the
 standard Q2_K/Q3_K, Q4_0/Q4_1, and Q5_0/Q5_1 profiles. Non-matrix tensors are
 kept in BF16 for K-quant profiles, and higher-rank tensors remain BF16 for
-block quantization. These additional profiles are native-only and are not yet
-exposed by the Python converter. Converter support means GGUF generation is
-implemented; validate inference compatibility and audio quality with each
-model/profile before shipping it.
+block quantization.
 
 The optional `acestep-gguf-convert` CLI is a thin wrapper over the same library
 API, useful for manual conversions and diagnostics. Build and run it with:
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1 -Profile CPU
-tools-py\acestep_convert_all_models.bat --preset recommended
+.builds\CPU\Release\bin\Release\acestep-gguf-convert.exe --preset recommended
 ```
 
 Use `--help` for command options and `--list` to print paths without
@@ -458,22 +435,6 @@ comparison.
 been upgraded to GGML v1.3.0, but the Python comparison has not been rerun on
 that version; the historical ratio is not a current-version comparison.
 
-<details>
-<summary>Model artifact SHA-256 checksums</summary>
-
-| Model | Python checkpoint file | Checkpoint SHA-256 | C++ BF16 GGUF SHA-256 | Python BF16 GGUF SHA-256 |
-| --- | --- | --- | --- | --- |
-| 1.7B language model | `model.safetensors` | `F161689DA73E5ECEFA28FF780D51C2D92A00F056D021D7933C779ED5C6CD7DB8` | `6E1B625CA8DC0BFE912FA7E16A563EC6E8C44E4199B612E3157E1E320A7D3077` | `6E1B625CA8DC0BFE912FA7E16A563EC6E8C44E4199B612E3157E1E320A7D3077` |
-| Turbo DiT | `model.safetensors` | `3F6E0797FAD420A39BD33979EB6E840E30989E34A3794E843D23B60EC6E422D7` | `C7B463B728CDCE2F3D4E5205FC5747D0344EBFEA37F19542F5236CD8A76CF462` | `C7B463B728CDCE2F3D4E5205FC5747D0344EBFEA37F19542F5236CD8A76CF462` |
-| Qwen3-Embedding 0.6B | `model.safetensors` | `0437E45C94563B09E13CB7A64478FC406947A93CB34A7E05870FC8DCD48E23FD` | `6F57900773FBD447B2943BC8126E2DC68ED009151BA89A47C14D1BE05D4C73DF` | `2AF6F897688A97DB78171CF6DBFF2F892864978CD4641731A4421342FB3D5668` |
-| VAE | `diffusion_pytorch_model.safetensors` | `DA17EDB604C40DEAF09E9B24974E590D1CA83A374070E5D0884CFA4BED9A99B0` | `0599862AC5D15CD308E1D2E368373AEA6C02E25EBD1737AD4A4562A0901B0EF8` | `0599862AC5D15CD308E1D2E368373AEA6C02E25EBD1737AD4A4562A0901B0EF8` |
-
-The Qwen GGUF outputs are not byte-identical: the C++ converter output is
-1,196,890,592 bytes and the Python converter output is 1,196,890,624 bytes.
-Matching hashes for the other listed files establish byte identity only, not
-numerical equivalence or audio-quality parity.
-
-</details>
 
 The audio files passed format, duration, and non-silence checks. A three-pair,
 three-seed A/B pilot was prepared with per-pair duration and RMS matching. On

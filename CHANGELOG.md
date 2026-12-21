@@ -7,10 +7,8 @@ introduced are reconstructed from the available Git history.
 
 ### Added
 
-- Added GitHub Actions validation for the Windows CPU release build and Python
-  converter tests.
-- Organized C++ unit, Python converter, and model-backed E2E tests into
-  separate test groups.
+- Added GitHub Actions validation for the Windows CPU release build.
+- Organized C++ unit, model-backed E2E, conversion, and benchmark validation.
 - Added an opt-in repeated inference benchmark that records per-run reports
   and summarizes median and range without downloading reference projects.
 - Added profile-based PowerShell builds and tests for CPU, CUDA, E2E, and
@@ -27,9 +25,10 @@ introduced are reconstructed from the available Git history.
 
 ### Changed
 
+- Removed the legacy Python model converter and its CI/tests after native
+  C++ conversion, quantization, model, and stack matrix validation.
 - Updated the GGML dependency pin from v1.2.0 to the official v1.3.0 release.
 - Separated generated build output and local model assets from the source tree.
-- Corrected the private Python converter test location and its converter path.
 - Recorded checksums and structural validation for Q8_0 conversions of all
   14 supported runtime components.
 - Cast the quantized XL timbre CLS token to F32 before concatenation, enabling
