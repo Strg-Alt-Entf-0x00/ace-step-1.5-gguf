@@ -27,6 +27,7 @@ introduced are reconstructed from the available Git history.
 
 - Removed the legacy Python model converter and its CI/tests after native
   C++ conversion, quantization, model, and stack matrix validation.
+- Added Zlib-backed native `silence_latent.pt` conversion support.
 - Updated the GGML dependency pin from v1.2.0 to the official v1.3.0 release.
 - Separated generated build output and local model assets from the source tree.
 - Recorded checksums and structural validation for Q8_0 conversions of all

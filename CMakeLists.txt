@@ -136,6 +136,29 @@ if(ZLIB_FOUND)
     set(ACESTEP_WITH_ZLIB ON)
     target_link_libraries(acestep-converter PRIVATE ZLIB::ZLIB)
     target_compile_definitions(acestep-converter PRIVATE ACESTEP_HAS_ZLIB=1)
+else()
+    FetchContent_Declare(
+        zlib
+        GIT_REPOSITORY https://github.com/madler/zlib.git
+        GIT_TAG v1.3.1
+        GIT_SHALLOW TRUE
+    )
+    set(ZLIB_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+    set(SKIP_INSTALL_ALL ON CACHE BOOL "" FORCE)
+    FetchContent_MakeAvailable(zlib)
+    if(TARGET zlibstatic)
+        set(ACESTEP_WITH_ZLIB ON)
+        set_property(TARGET zlibstatic PROPERTY INTERFACE_INCLUDE_DIRECTORIES
+            "$<BUILD_INTERFACE:${zlib_SOURCE_DIR};${zlib_BINARY_DIR}>"
+            "$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>"
+        )
+        target_link_libraries(acestep-converter PRIVATE zlibstatic)
+        target_compile_definitions(acestep-converter PRIVATE ACESTEP_HAS_ZLIB=1)
+    elseif(TARGET ZLIB::ZLIB)
+        set(ACESTEP_WITH_ZLIB ON)
+        target_link_libraries(acestep-converter PRIVATE ZLIB::ZLIB)
+        target_compile_definitions(acestep-converter PRIVATE ACESTEP_HAS_ZLIB=1)
+    endif()
 endif()
 
 if(MSVC)
@@ -224,6 +247,17 @@ if(ACESTEP_ENABLE_INSTALL)
         RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
         PUBLIC_HEADER DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
     )
+    if(TARGET zlibstatic)
+        install(TARGETS zlibstatic
+            EXPORT acestepTargets
+            ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
+        )
+        install(FILES
+            "${zlib_SOURCE_DIR}/zlib.h"
+            "${zlib_BINARY_DIR}/zconf.h"
+            DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
+        )
+    endif()
     if(ACESTEP_BUILD_MODEL_TOOLS)
         install(TARGETS
             acestep-gguf-quantize
