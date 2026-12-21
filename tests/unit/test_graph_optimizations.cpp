@@ -7,6 +7,7 @@
 #include "sampling.h"
 #include "static-graph.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -455,7 +456,7 @@ bool test_dit_graph_debug_outputs_and_mask_elision() {
     }
     float max_diff = 0.0f;
     for (size_t i = 0; i < out_masked.size(); ++i) {
-        max_diff = std::max(max_diff, std::abs(out_masked[i] - out_unmasked[i]));
+        max_diff = (std::max)(max_diff, std::abs(out_masked[i] - out_unmasked[i]));
     }
     if (max_diff > 1e-5f) {
         return fail("mask-elided DiT output diverged from all-zero masked output: max_diff=" + std::to_string(max_diff));
