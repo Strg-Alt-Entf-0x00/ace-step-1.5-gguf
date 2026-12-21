@@ -360,6 +360,15 @@ the current harness does not run either reference or produce a three-way
 comparison. No new comparison values are claimed. Conversion timings are not
 published as release-performance claims.
 
+### Final model-stack and conversion matrix (2026-12-21)
+
+The native C++ converter validated 67 BF16/Q8_0/Q4_K/Q5_K/Q6_K artifacts across
+all 14 supported runtime components. Three VAE K-quant combinations were
+marked not applicable because the VAE has no eligible block-quantization
+matrix tensors. The staged validation report contains SHA-256 hashes and
+reported artifact sizes:
+[Model conversion matrix](.archive/2026-12-21-final-validation/model-matrix.json).
+
 ## Historical inference benchmark (2026-12-16)
 
 On 2026-12-16, five fresh-process CUDA text-to-music runs per backend were
