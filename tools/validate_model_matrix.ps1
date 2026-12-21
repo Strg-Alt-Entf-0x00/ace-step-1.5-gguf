@@ -8,19 +8,20 @@ param(
 $ErrorActionPreference = "Stop"
 $projectRoot = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot ".."))
 $nativeConverter = Join-Path $projectRoot ".builds\CPU\Release\bin\Release\acestep-gguf-convert.exe"
-$nativeQuantizer = Join-Path $projectRoot ".builds\CPU\Release\bin\Release\acestep-gguf-quantize.exe"
 $sourceRoot = Join-Path $projectRoot ".models\py"
 $existingRoot = Join-Path $projectRoot ".models\gguf"
 $validationRoot = [System.IO.Path]::GetFullPath($StagingDirectory)
+$runValidationRoot = Join-Path $validationRoot ("run-" + [Guid]::NewGuid().ToString("N"))
 $reportPath = Join-Path $OutputDirectory "model-matrix.json"
 
-foreach ($required in @($nativeConverter, $nativeQuantizer, $sourceRoot)) {
+foreach ($required in @($nativeConverter, $sourceRoot)) {
     if (-not (Test-Path -LiteralPath $required)) {
         throw "Required native validation input not found: $required"
     }
 }
 
 New-Item -ItemType Directory -Path $validationRoot -Force | Out-Null
+New-Item -ItemType Directory -Path $runValidationRoot -Force | Out-Null
 New-Item -ItemType Directory -Path $OutputDirectory -Force | Out-Null
 
 $models = @(
@@ -62,31 +63,13 @@ foreach ($model in $models) {
             continue
         }
 
-        $suffix = $quant.ToUpperInvariant().Replace("0","0")
+        $suffix = $quant.ToUpperInvariant()
         $finalPath = Join-Path (Join-Path $existingRoot $model.role) ("{0}-{1}.gguf" -f $model.name, $suffix)
-        $bf16Path = Join-Path (Join-Path $validationRoot $model.role) ("{0}-BF16.gguf" -f $model.name)
+        $candidate = Join-Path (Join-Path $runValidationRoot $model.role) ("{0}-{1}.gguf" -f $model.name, $suffix)
 
         try {
-            if ($quant -eq "bf16") {
-                & $nativeConverter --model $model.name --quantization bf16 --output $validationRoot --force
-                if ($LASTEXITCODE -ne 0) { throw "native converter exited $LASTEXITCODE" }
-                $candidate = Join-Path (Join-Path $validationRoot $model.role) ("{0}-BF16.gguf" -f $model.name)
-            } elseif ($quant -eq "q8_0") {
-                & $nativeConverter --model $model.name --quantization q8_0 --output $validationRoot --force
-                if ($LASTEXITCODE -ne 0) { throw "native converter exited $LASTEXITCODE" }
-                $candidate = Join-Path (Join-Path $validationRoot $model.role) ("{0}-Q8_0.gguf" -f $model.name)
-            } else {
-                if (-not (Test-Path -LiteralPath $bf16Path)) {
-                    & $nativeConverter --model $model.name --quantization bf16 --output $validationRoot --force
-                    if ($LASTEXITCODE -ne 0) { throw "native converter exited $LASTEXITCODE" }
-                    $bf16Path = Join-Path (Join-Path $validationRoot $model.role) ("{0}-BF16.gguf" -f $model.name)
-                } else {
-                    $bf16Path = Join-Path (Join-Path $validationRoot $model.role) ("{0}-BF16.gguf" -f $model.name)
-                }
-                $candidate = Join-Path (Join-Path $validationRoot $model.role) ("{0}-{1}.gguf" -f $model.name, $suffix)
-                & $nativeQuantizer $bf16Path $candidate $quant
-                if ($LASTEXITCODE -ne 0) { throw "native quantizer exited $LASTEXITCODE" }
-            }
+            & $nativeConverter --model $model.name --quantization $quant --output $runValidationRoot --force
+            if ($LASTEXITCODE -ne 0) { throw "native converter exited $LASTEXITCODE" }
 
             if (-not (Test-Path -LiteralPath $candidate -PathType Leaf)) {
                 throw "output GGUF was not created"
@@ -105,13 +88,16 @@ foreach ($model in $models) {
             $result.status = "failed"
             $result.detail = $_.Exception.Message
         } finally {
-            if (-not $KeepArtifacts) {
-                Get-ChildItem -LiteralPath $validationRoot -Recurse -File -Filter "*.gguf" -ErrorAction SilentlyContinue |
-                    Remove-Item -Force -ErrorAction SilentlyContinue
+            if (-not $KeepArtifacts -and (Test-Path -LiteralPath $candidate -PathType Leaf)) {
+                Remove-Item -LiteralPath $candidate -Force
             }
         }
         $results.Add([pscustomobject]$result)
     }
+}
+
+if (-not $KeepArtifacts -and (Test-Path -LiteralPath $runValidationRoot -PathType Container)) {
+    Remove-Item -LiteralPath $runValidationRoot -Recurse -Force
 }
 
 $report = [ordered]@{
@@ -119,7 +105,6 @@ $report = [ordered]@{
     started_at_utc = $started.ToString("o")
     completed_at_utc = [DateTimeOffset]::UtcNow.ToString("o")
     native_converter = $nativeConverter
-    native_quantizer = $nativeQuantizer
     keep_artifacts = [bool]$KeepArtifacts
     results = @($results)
 }
