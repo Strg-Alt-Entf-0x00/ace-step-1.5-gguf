@@ -656,11 +656,13 @@ int ops_build_context(const AceSynth * ctx, const AceRequest * reqs, int batch_n
             } else {
                 src = (t < s.T_cover) ? s.cover_latents.data() + t * s.Oc : ctx->meta->silence_full.data() + t * s.Oc;
             }
-            // region tasks: explicit 0/1 mask. all others: 1.0 (training distribution).
+            // region tasks: explicit 0/1 mask. "auto" sets all frames to 1.0
+            // (matches upstream PyTorch conditioning_masks.py where chunk_masks
+            // has dtype=torch.bool, so assigning 2.0 yields True -> 1.0f).
             float mask_val;
             if (s.is_repaint || s.is_lego_region) {
                 if (s.rr.chunk_mask_mode == "auto") {
-                    mask_val = 2.0f;
+                    mask_val = 1.0f;
                 } else {
                     mask_val = in_region ? 1.0f : 0.0f;
                 }
