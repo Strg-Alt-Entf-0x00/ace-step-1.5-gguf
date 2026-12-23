@@ -45,3 +45,19 @@ introduced are reconstructed from the available Git history.
 - Licensed original project code under the PolyForm Noncommercial License
   1.0.0. Third-party components and assets retain their own terms.
 
+### Fixed
+
+- Aligned `MetadataFSM` constrained YAML decoding with upstream ACE-Step 1.5
+  formatting (space after field colons, merged `.\n` newline handling in
+  caption and value trees, blank-line/`genres:` recovery, and double-space
+  prevention) and stopped multi-line `caption:` parsing at all YAML metadata
+  field boundaries.
+- Skipped the LM planning stage for direct-conditioning tasks (`cover`,
+  `cover-nofsq`, `repaint`, `extract`, `complete`, `lego`) when
+  `thinking=true`, matching upstream `DIRECT_CONDITIONING_TASKS`.
+- Propagated `use_flash_attn` to the FSQ tokenizer during `understand`, logged
+  recalculated cover steps when `cover_noise_strength > 0` truncates the
+  schedule, defaulted E2E harness `keyscale`/`timesignature` to empty (`N/A`),
+  aligned Base DiT matrix cases to `shift=1`, and added MetadataFSM regression
+  unit tests.
+
