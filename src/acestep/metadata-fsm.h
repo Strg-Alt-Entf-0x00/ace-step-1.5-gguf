@@ -73,10 +73,12 @@ struct MetadataFSM {
     std::vector<int> bpm_name, caption_name, duration_name;
     std::vector<int> keyscale_name, language_name, timesig_name;
     PrefixTree       bpm_tree, duration_tree, keyscale_tree, language_tree, timesig_tree;
-    int              newline_tok   = -1;
-    int              think_tok     = TOKEN_THINK;
-    int              think_end_tok = TOKEN_THINK_END;
-    int              vocab_size    = 0;
+    int              newline_tok          = -1;
+    int              space_tok            = -1;
+    int              think_tok            = TOKEN_THINK;
+    int              think_end_tok        = TOKEN_THINK_END;
+    int              vocab_size           = 0;
+    bool             colon_consumed_space = false;
 
     // Token decoding (for caption transition detection)
     BPETokenizer *                   bpe_ptr = nullptr;
@@ -115,12 +117,15 @@ struct MetadataFSM {
         return bpe_encode(&bpe, full.substr(prefix.size()), false);
     }
 
+    // Upstream constrained_logits_processor.py generates "field:" (no space)
+    // in *_NAME states, then tokenizes "field: <val>\n" (with YAML space) and
+    // strips "field:" so the value prefix tree starts with the YAML space.
     void build_value_tree(BPETokenizer &                   bpe,
                           PrefixTree &                     tree,
                           const std::string &              field_prefix,
                           const std::vector<std::string> & values) {
         for (auto & val : values) {
-            std::string      full = field_prefix + val + "\n";
+            std::string      full = field_prefix + " " + val + "\n";
             std::vector<int> vtok = tokenize_strip(bpe, full, field_prefix);
             tree.add(vtok);
         }
@@ -160,6 +165,8 @@ struct MetadataFSM {
 
         auto nl     = bpe_encode(&bpe, "\n", false);
         newline_tok = nl.empty() ? -1 : nl[0];
+        auto sp     = bpe_encode(&bpe, " ", false);
+        space_tok   = sp.empty() ? -1 : sp[0];
 
         bpm_name      = bpe_encode(&bpe, "bpm:", false);
         caption_name  = bpe_encode(&bpe, "caption:", false);
@@ -231,6 +238,7 @@ struct MetadataFSM {
         name_pos                = 0;
         caption_pending_newline = false;
         caption_ending          = false;
+        colon_consumed_space    = false;
         pending_field_name.clear();
         value_acc.clear();
         inject_queue.clear();
@@ -412,8 +420,9 @@ struct MetadataFSM {
                 break;
         }
         if (prefix && forced && !forced->empty() && bpe_ptr) {
-            std::string      text  = std::string(prefix) + *forced + "\n";
-            std::vector<int> vtoks = tokenize_strip(*bpe_ptr, text, prefix);
+            std::string      text       = std::string(prefix) + " " + *forced + "\n";
+            std::string      strip_pref = colon_consumed_space ? (std::string(prefix) + " ") : std::string(prefix);
+            std::vector<int> vtoks      = tokenize_strip(*bpe_ptr, text, strip_pref);
             if (!vtoks.empty()) {
                 inject_queue = vtoks;
                 int ftok     = inject_queue[0];
@@ -498,12 +507,70 @@ struct MetadataFSM {
             inject_queue.erase(inject_queue.begin());
             if (inject_queue.empty()) {
                 // Injection complete: transition to next field
-                state    = next_name_state();
-                name_pos = 0;
+                state                = next_name_state();
+                name_pos             = 0;
+                colon_consumed_space = false;
                 value_acc.clear();
             }
             return;
         }
+
+        auto handle_caption_ending_buffer = [&]() {
+            size_t colon_pos = pending_field_name.find(':');
+            if (colon_pos != std::string::npos) {
+                std::string field = pending_field_name.substr(0, colon_pos);
+                std::string after = pending_field_name.substr(colon_pos + 1);
+                while (!field.empty() &&
+                       (field.front() == ' ' || field.front() == '\t' || field.front() == '\r' ||
+                        field.front() == '\n')) {
+                    field.erase(field.begin());
+                }
+                while (!field.empty() &&
+                       (field.back() == ' ' || field.back() == '\t' || field.back() == '\r' || field.back() == '\n')) {
+                    field.pop_back();
+                }
+                for (char & ch : field) {
+                    if (ch >= 'A' && ch <= 'Z') {
+                        ch = (char) (ch - 'A' + 'a');
+                    }
+                }
+                State target = field_name_to_value_state(field);
+                caption_ending = false;
+                pending_field_name.clear();
+                if (target != DISABLED) {
+                    state                = target;
+                    name_pos             = 0;
+                    colon_consumed_space = false;
+                    value_acc.clear();
+                    if (!after.empty() && after[0] == ' ') {
+                        colon_consumed_space = true;
+                        const PrefixTree * tree = current_value_tree();
+                        if (tree && space_tok >= 0 && tree->get({ space_tok }) != nullptr) {
+                            value_acc.push_back(space_tok);
+                        }
+                    }
+                    if (after.find('\n') != std::string::npos) {
+                        state                = next_name_state();
+                        name_pos             = 0;
+                        colon_consumed_space = false;
+                        value_acc.clear();
+                    }
+                } else {
+                    // Unrecognized/skipped YAML key (e.g. "genres:"): let the LM finish
+                    // this line in CAPTION_VALUE so the next newline catches the following field.
+                    if (after.find('\n') != std::string::npos) {
+                        caption_pending_newline = true;
+                    }
+                }
+                return;
+            }
+            if (pending_field_name.find('\n') != std::string::npos) {
+                // Non-indented line ended without a colon: resume normal caption tracking.
+                caption_ending = false;
+                pending_field_name.clear();
+                caption_pending_newline = true;
+            }
+        };
 
         // Caption YAML continuation: after a \n in caption, decode the token
         // text and check if it starts with space/tab (continuation) or not
@@ -511,30 +578,24 @@ struct MetadataFSM {
         if (caption_pending_newline) {
             caption_pending_newline = false;
             std::string tok_text    = decode_token(token);
+            if (!tok_text.empty() && (tok_text[0] == '\n' || tok_text[0] == '\r')) {
+                // Blank line inside caption: stay awaiting the next line's first token
+                if (tok_text.back() == '\n') {
+                    caption_pending_newline = true;
+                }
+                return;
+            }
             if (!tok_text.empty() && tok_text[0] != ' ' && tok_text[0] != '\t') {
                 // Non-indented: LLM is generating a field name (like "duration:")
                 caption_ending     = true;
                 pending_field_name = tok_text;
-                // Check if we already have a colon (short token like "d:")
-                if (tok_text.find(':') != std::string::npos) {
-                    // Already got the full field name, parse it
-                    std::string field = pending_field_name.substr(0, pending_field_name.find(':'));
-                    // Trim whitespace
-                    while (!field.empty() && field.back() == ' ') {
-                        field.pop_back();
-                    }
-                    State target = field_name_to_value_state(field);
-                    if (target != DISABLED) {
-                        state    = target;
-                        name_pos = 0;
-                        value_acc.clear();
-                        caption_ending = false;
-                        pending_field_name.clear();
-                    }
-                }
+                handle_caption_ending_buffer();
                 return;
             }
             // Continuation line (YAML wrap with leading spaces), stay in CAPTION_VALUE
+            if (tok_text.find('\n') != std::string::npos) {
+                caption_pending_newline = true;
+            }
             return;
         }
 
@@ -544,20 +605,7 @@ struct MetadataFSM {
         if (caption_ending) {
             std::string tok_text = decode_token(token);
             pending_field_name += tok_text;
-            if (tok_text.find(':') != std::string::npos || pending_field_name.find(':') != std::string::npos) {
-                std::string field = pending_field_name.substr(0, pending_field_name.find(':'));
-                while (!field.empty() && field.back() == ' ') {
-                    field.pop_back();
-                }
-                State target = field_name_to_value_state(field);
-                if (target != DISABLED) {
-                    state    = target;
-                    name_pos = 0;
-                    value_acc.clear();
-                    caption_ending = false;
-                    pending_field_name.clear();
-                }
-            }
+            handle_caption_ending_buffer();
             return;
         }
 
@@ -587,15 +635,18 @@ struct MetadataFSM {
                     default:
                         break;
                 }
+                colon_consumed_space = false;
                 value_acc.clear();
             }
             return;
         }
 
         if (current_value_tree()) {
-            if (token == newline_tok) {
-                state    = next_name_state();
-                name_pos = 0;
+            const std::string tok_text = decode_token(token);
+            if (token == newline_tok || tok_text.find('\n') != std::string::npos) {
+                state                = next_name_state();
+                name_pos             = 0;
+                colon_consumed_space = false;
                 value_acc.clear();
             } else {
                 value_acc.push_back(token);
@@ -604,10 +655,24 @@ struct MetadataFSM {
         }
 
         if (state == CAPTION_VALUE) {
-            if (token == newline_tok) {
-                // Don't transition yet: the caption may wrap (YAML continuation
-                // lines start with spaces). Peek at next token via a flag.
-                caption_pending_newline = true;
+            // Check decoded token text for '\n' (not only standalone newline_tok),
+            // matching upstream constrained_logits_processor.py: BPE often merges
+            // punctuation with newline into a single token such as ".\n" or "!\n".
+            const std::string tok_text = decode_token(token);
+            const size_t      nl_pos   = tok_text.rfind('\n');
+            if (token == newline_tok || nl_pos != std::string::npos) {
+                if (nl_pos != std::string::npos && nl_pos + 1 < tok_text.size()) {
+                    const std::string trailing = tok_text.substr(nl_pos + 1);
+                    if (trailing[0] != ' ' && trailing[0] != '\t' && trailing[0] != '\r') {
+                        caption_ending     = true;
+                        pending_field_name = trailing;
+                        handle_caption_ending_buffer();
+                    }
+                } else {
+                    // Don't transition yet: the caption may wrap (YAML continuation
+                    // lines start with spaces). Peek at next token via a flag.
+                    caption_pending_newline = true;
+                }
             }
             return;
         }

@@ -208,6 +208,7 @@ int ace_understand_generate(AceUnderstand *      ctx,
             return -1;
         }
         ModelHandle fsq_guard(ctx->store, fsq);
+        fsq->use_flash_attn = ctx->params.use_fa && (fsq->backend != fsq->cpu_backend);
         T_5Hz = tok_ggml_encode(fsq, latents.data(), T_25Hz, codes.data(), silence);
     }
     if (T_5Hz < 0) {

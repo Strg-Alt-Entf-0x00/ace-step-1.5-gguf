@@ -1,0 +1,248 @@
+ Gemini Neon
+Ran for 5 Min., 26 Sek.
+Worked for 5 Min., 26 Sek.
+
+Hier ist die forensische Auswertung auf Basis des aktuellen Repository-Quellstands, des direkten Code-Abgleichs gegen Upstream ACE-Step-1.5 und deiner beiden Übergabedokumente. Es wurden keine ungefragten Codeänderungen vorgenommen.
+1. Statusliste: Bestätigt / Offen / Blockiert
+Bestätigt
+
+    Build & technische Basistests (CPU): Laut Übergabe sind CPU-Build, 11/11 Projekt-CTests, 1/1 Installed-Package-Consumer-Test, E2E-Build sowie die gelaufenen E2E-/Sweep-Cases technisch durchgelaufen (quality_status=not_assessed).
+
+    UTF-8-Runner-Fix: tests/e2e/run_engine_task_matrix.ps1 liest die Case-Dateien nun explizit als UTF-8.
+
+    Code-Stand der 8 vorherigen Paritätsfixes: Im Repo sind DCW-Abschaltung auf Non-Turbo, dcw_denoised-Korrektur, CFG-Intervall-Prüfung auf t_curr, ResidualFSQ-Soft-Clamp, MetadataFSM (THINK_TAG), build_understand_prompt ohne stray \n, understand-Sampling-Defaults (0.3 / 1.0 / 0) und 1D-BF16 bei Q8_0 vollständig enthalten.
+
+    Menschliche Hörbefunde (als belegte Beobachtungen):
+
+        cover-nofsq: Bei audio_cover_strength=1.0 dominiert der Originaltext; bei 0.75/0.70 entsteht ein schwer verständlicher Alt/Neu-Mix; bei 0.65 dominiert der neue Text, aber Phrasierung/Gesang „eiert“; Seed-Unterschiede (20261230 vs. 20261232) sind erwartbare generative Variation.
+
+        extract (Base-Q8_0, 50 Steps, Vocals): Auf der sauberen modernen Kontrollfixture (Sweet Dreams) bleibt deutlich Begleitmusik/Geräusch-Bleed hörbar. Das Zielbild „maximal präzise, sauber und perfekt“ wird damit nicht erreicht.
+
+Offen
+
+    Lokale Reports & WAV-Metriken: .logs/ und .data/e2e-runs/ liegen nur lokal auf deinem Rechner (nicht in diesem Workspace) und konnten hier nicht direkt ausgelesen werden.
+
+    Prüfung der Step-Quantisierung im Cover-No-FSQ-Sweep: Exakte inference_steps und SHA-256-Vergleich zwischen 0.95 vs. 0.90 sowie 0.70 vs. 0.65 (siehe Code-Befund in Abschnitt 2).
+
+    Isolierter Lyric-Encoder-Kontrolltest bei audio_cover_strength=1.0: Objektiver Differenztest (Originaltext vs. neuer Text vs. [Instrumental] bei identischem Seed).
+
+    Getrennte Hörbewertung über mehr Seeds: Melodieerhalt, Lyric-Verständlichkeit und Stimmen-/Phrasierungsstabilität getrennt bewerten; ebenso Base 50-Step Text2Music auf Rauschen/Brummen/Artefakte prüfen.
+
+    Isolierter understand-Abgleich: Lauf auf sauberer moderner Vocal-Aufnahme (Sweet Dreams) sowie optional FSQ-Code-Dump-Abgleich gegen Python (tok_codes.bin) und Q8_0 vs. BF16.
+
+    A/B-Test für extract-Konfiguration & BF16 vs. Q8_0: Wirkung der unten gefundenen Harness-/Shift-Abweichungen auf Sweet Dreams und Retro-Fixture.
+
+Blockiert
+
+    CUDA, FlashAttention (use_fa) und Batched-CFG: Kein lokaler CUDA-Build in .builds/CUDA/Release vorhanden; jede Leistungs- oder Qualitätsaussage dazu bleibt bis zu kontrollierten CUDA-A/B-Läufen blockiert.
+
+    Musikalische Qualitätsfreigabe: Bleibt blockiert, solange objektive Messwerte (inkl. Ground-Truth-/Negativ-Kontrolle) und menschliche Hörprüfung über mehrere Quelltypen ausstehen.
+
+2. Ursachenanalyse: cover-nofsq (audio_cover_strength & Lyric-Dominanz)
+Code-Befund (verifiziert in pipeline-synth-ops.cpp, cond-enc.h, dit-sampler.h, dit-graph.h + Upstream)
+
+    Der Lyric-Encoder läuft bei audio_cover_strength = 1.0 normal mit:
+    In src/acestep/pipeline-synth-ops.cpp:476–588 wird der Lyric-Prompt (# Languages\n...\n\n# Lyric\n...<|endoftext|>) auch bei 1.0 regulär über qwen3_embed_lookup und den 8-Layer-Lyric-Encoder (cond_ggml_forward) codiert und in enc_hidden an die DiT-Cross-Attention übergeben. Eine pauschale Behauptung „Lyric-Encoder ist bei 1.0 kaputt“ ist durch den Code widerlegt — wie stark das Signal akustisch durchkommt, muss aber der isolierte Test unten zeigen.
+
+    Warum 1.0 in cover-nofsq dennoch die Originallyrics durchsetzt:
+    cover-nofsq überspringt bewusst den verlustbehafteten 5-Hz-FSQ-Roundtrip (pipeline-synth.cpp:381–417) und legt die unkomprimierten 25-Hz-VAE-Source-Latents direkt in s.context[0..63] (mit mask = 1.0) als direkten Kanal-Input ([context_128, xt_64]) an den DiT an — bei 1.0 über alle Denoising-Schritte, kombiniert mit DIT_INSTR_COVER (und im Matrix-Setup zusätzlich ref_audio = src_audio). Diese 25-Hz-Latents tragen die originalen Vokalformanten, Silben und Konsonanten fast verlustfrei. In der lokalen Self-Attention des DiT dominiert dieser direkte Audio-Kontext gegenüber widersprechenden neuen Lyrics aus der Cross-Attention.
+
+    audio_cover_strength ist ein harter Schritt-Schalter, kein kontinuierliches Blending:
+    Sowohl Upstream (modeling_acestep_v15_turbo.py:2091–2103) als auch unser Code (pipeline-synth-ops.cpp:793, dit-sampler.h:619–663) implementieren exakt:
+    C++
+
+    s.cover_steps = (int) ((float) s.num_steps * cover_strength);
+
+    Ab step >= cover_steps wird hart auf silence_full + DIT_INSTR_TEXT2MUSIC umgeschaltet (Cross-Attention K/V werden in dit-graph.h:310–328 pro Schritt frisch aus t_enc berechnet, es gibt also keinen stale KV-Cache-Bug).
+
+        Kritischer Befund zur Schritt-Quantisierung bei 8-Step Turbo: audio_cover_strength geht im gesamten src/-Code nirgends sonst ein. Bei num_steps = 8 (und cover_noise_strength = 0) gilt:
+
+            1.00
+
+              
+
+            cover_steps = -1 (nie umschalten: 8/8 Cover)
+
+            0.95
+
+              
+
+            (int)(7.6) = 7 (Umschaltung bei Schritt 7/8)
+
+            0.90
+
+              
+
+            (int)(7.2) = 7 (identisch zu 0.95!)
+
+            0.75
+
+              
+
+            (int)(6.0) = 6 (Umschaltung bei Schritt 6/8)
+
+            0.70
+
+              
+
+            (int)(5.6) = 5 (Umschaltung bei Schritt 5/8)
+
+            0.65
+
+              
+
+            (int)(5.2) = 5 (identisch zu 0.70!)
+
+        Folgerung: Lief der Anke-Sweep tatsächlich mit 8 Steps (Turbo), gleichem Seed und cover_noise_strength = 0, dann müssen 0.95 & 0.90 sowie 0.70 & 0.65 bit-identische WAVs sein. Wurden echte Unterschiede gehört, lief der Sweep entweder mit > 8 Steps (z. B. Base/SFT 50 Steps
+
+          
+
+        47, 45, 37, 35, 32), oder Seed/cover_noise_strength unterschieden sich, oder es lag ein Wahrnehmungseffekt vor. Sofort lokal per SHA-256 + inference_steps im Report verifizieren!
+
+    Warum 0.75/0.70 mischt und 0.65 „eiert“:
+    Bei später Umschaltung auf Silence sind die Phonem-Konturen der Original-Lyrics im Denoising-Zustand xt schon weitgehend geformt. In den letzten 2–3 Low-Noise-Schritten kollidiert der späte Text2Music-Wechsel mit dem bestehenden Vokal-Latent
+
+      
+
+    Silbenmischmasch (0.75/0.70) oder instabile Phrasierung (0.65). Für echten Texttausch bei erhaltener Melodie ist cover MIT FSQ (5-Hz-Bottleneck bricht Original-Phoneme auf, behält aber grobe Melodie/Struktur) architektonisch passender als cover-nofsq.
+
+Isolierter Diagnosetest (ohne Codeänderung)
+
+    Auf einem festen Seed bei cover-nofsq, audio_cover_strength = 1.0, ref_audio = aus (und einmal an) drei Läufe fahren: (a) Original-Lyrics, (b) völlig neue Lyrics, (c) [Instrumental].
+
+    WAV-SHA256 und max_abs_diff / RMS-Differenz zwischen (a), (b), (c) vergleichen: Ist die Differenz
+
+      
+
+    , wirkt der Lyric-Encoder nachweislich bereits bei 1.0, wird aber vom 25-Hz-Kontext überlagert.
+
+    Gleichzeitig SHA-256 von 0.95 vs. 0.90 und 0.70 vs. 0.65 im bestehenden Repro-Ordner prüfen.
+
+3. Einordnung: understand (vocal_language=unknown und [Instrumental])
+
+    Code-Parität geprüft: LM_UNDERSTAND_INSTRUCTION (task-types.h:64), build_understand_prompt (prompt.h:347), MetadataFSM, fsq_encode_index (fsq-tok.h:48), vae_enc_encode_tiled (vae-enc.h) und die Sampling-Defaults (0.3 / 1.0 / 0) stimmen mit Upstream acestep/llm_inference.py:1825–1944 überein.
+
+    Einziger kleiner Paritätsfund: src/acestep/pipeline-understand.cpp:211 setzt fsq->use_flash_attn nicht aus ctx->params.use_fa (im Gegensatz zu pipeline-synth-ops.cpp:198). Auf CPU (bp.has_gpu == false) ist das ohne Wirkung, wäre aber bei CUDA-A/B mit use_fa=false relevant.
+
+    Diagnose: Auf einer retro/kratzigen Aufnahme kann das 5Hz-LM-1.7B-Q8_0 selbst unknown + [Instrumental] vorhersagen; ein Restfehler im FSQ-/Q8_0-Pfad ist aber ohne Kontrolllauf weder bewiesen noch widerlegt.
+
+    Minimaler Kontrolltest: understand auf Sweet Dreams (30 s, klare englische Lead-Vocal) laufen lassen; bei anhaltend falschem [Instrumental]-Output dump_dir (tok_codes.bin) gegen Upstream-Python vergleichen und 1.7B-Q8_0 gegen BF16 gegentesten.
+
+4. Tiefenanalyse Vocal-/Stem-Separation (extract) & Optimierungswege
+A. Analyse der bestehenden extract-Implementierung & Code-Funde
+
+    Was korrekt ist: run_extract (pipeline-synth.cpp:532–568) verwendet DIT_INSTR_EXTRACT (Extract the VOCALS track from the audio:, identisch zu Upstream constants.py:133), saubere 25-Hz-Source-Latents und warn_if_turbo_stem (Turbo ist laut Modellmatrix für extract nicht geeignet; Base 50-Step ist die richtige Wahl innerhalb von ACE-Step).
+
+    Drei echte Implementierungs-/Harness-Schwachstellen gefunden:
+
+        Harness-Bug (tests/integration/engine_task_test.cpp:472–473): Wenn keyscale und timesignature im Case-JSON fehlen (wie im extract-Case in engine-task-matrix.json:185–202), setzt engine_task_test.cpp sie hart auf "C major" und "4/4". Dadurch erhielt auch Sweet Dreams (eigentlich C minor!) eine falsche Tonart im DiT-Prompt statt N/A.
+
+        Fehlender LM-Skip-Guard (src/acestep/engine.cpp:406): Upstream (acestep/inference.py:624–633) überspringt thinking (LM-Phase) bei DIRECT_CONDITIONING_TASKS (extract, lego, complete, repaint, cover, cover-nofsq) explizit, weil LM-Captions/Codes mit extract kollidieren und Mix-Rekonstruktion auslösen. Im E2E-Case war thinking: false (also nicht Ursache des Sweet-Dreams-Bleeds), in einer Host-App mit Default thinking=true wäre das aber eine reale Fehlerquelle.
+
+        Matrix-Parameter shift: 3 statt Base-Default 1.0 (tests/e2e/engine-task-matrix.json:198): ops_resolve_params nutzt für Base standardmäßig shift = 1.0, während die Matrix shift = 3 (Turbo-Schedule) vorgibt. Ob shift = 1.0, anderes guidance_scale (3.0 / 5.0 / 7.0) oder Base BF16 statt Q8_0 den Bleed spürbar senken, ist noch nicht gemessen.
+
+B. Fundamentale Modellgrenze von ACE-Step 1.5 extract
+
+Selbst nach Behebung der drei Punkte gilt die harte technische Realität: ACE-Step extract ist eine generative Diffusions-Resynthese, keine diskriminative Spektral-Separation.
+
+    Der volle Mix geht durch den verlustbehafteten 25-Hz-VAE, danach sampelt ein Flow-Matching-DiT in 50 Schritten ein neues Latent und dekodiert es wieder durch den VAE.
+
+    Systembedingt führt das zu Begleitmusik-Bleed, Hallresten, leichtem Timbre-Drift und nicht-phasentreuer Rekonstruktion.
+
+    Für das Zielbild „maximal präzise, sauber und perfekt“ stößt generatives extract (auch in BF16 oder mit XL-Base) an eine architektonische Obergrenze. Echte Präzisions-Separation erfordert diskriminative Frequenz-/Hybrid-Modelle, die direkt aus der Mix-STFT/Waveform maskieren bzw. separieren, statt neu zu generieren.
+
+C. Vergleich konkreter Verbesserungswege (Lizenz, Ressourcen, Aufwand, Repo-Grenze)
+Pfad / Architektur	Prinzip & Stärken	Lizenzlage (Code vs. Gewichte!)	Typ. Ressourcen (30 s Audio, 48 kHz)	Verfügbarkeit & C++-Integration	Architektur-Grenze (Component vs. Host)
+1. Mel-Band-RoFormer / BS-RoFormer	Diskriminativer Band-/Mel-Band-RoPE-Transformer im komplexen Spektrum. Aktuell stärkste Klasse für saubere Vocal-Isolation mit geringem Bleed.	Code: MIT (lucidrains, ZFTurbo/MSST). Gewichte: kritisch einzeln prüfen! Einige Checkpoints (z. B. bestimmte Kimberley-Jensen-Varianten) sind MIT/open; viele Community-/viperx-Gewichte haben fehlende kommerzielle Freigabe oder MUSDB18-HQ-Non-Commercial-Bezug.	~60–170M Params (~250–650 MB). GPU: ~1.5–4 GB VRAM (~1–4 s). CPU: ~15–60 s (chunked, stark overlap-abhängig).	PyTorch-Checkpoints + ONNX-Export (ZFTurbo/MSS_ONNX_TensorRT, port-bs-roformer-onnx)
+
+  
+
+onnxruntime (C++ CPU/CUDA/DirectML). Native GGML-Ports (BSRoformer.cpp) existieren, sind aber noch weniger ausgereift als ONNX.	Nicht in ace-step-1.5-gguf einbauen! Als separates Separator-Modul / Host-App-Plugin anbinden (saubere Trennung, keine ONNX-Abhängigkeit im GGML-Core).
+2. HTDemucs / Demucs v4 (htdemucs, htdemucs_ft)	Diskriminatives Hybrid-Time/Freq-U-Net + Cross-Domain-Transformer (4 oder 6 Stems). Sehr robust, geringes Risiko für „watery“ Artefakte, oft etwas mehr Rest-Bleed als Top-RoFormer.	Code: MIT (Meta). Gewichte: mit MIT-Repo veröffentlicht (für kommerziellen Versand dennoch Dataset-/Checkpoint-Hinweise im Meta-Repo prüfen).	~80M Params (~80–320 MB). GPU: ~1–2 GB VRAM (~0.5–2 s). CPU: ~5–20 s.	Sehr reife native C++-Pfade: demucs.cpp (GGML/Eigen, ohne Python) sowie htdemucs-onnx / stems.cpp. Geringster C++-Integrationsaufwand.	Ebenfalls als separates optionales C++-Modul oder Host-Stufe, nicht als Core-Bloat in ace-step-1.5-gguf.
+3. SCNet / MDX23C	SCNet: Subband-Sparse-Compression, sehr CPU-effizient. MDX23C: Bewährter Full-Band-Vocal/Instrumental-Separator.	Code: MIT (SCNet, ZFTurbo/MSST). Gewichte: Pro Checkpoint separat prüfen (gleiche Vorsicht wie bei RoFormer).	SCNet: ~0.5–1.5 GB VRAM, schnelle CPU-Laufzeit. MDX23C: ~1.5–3 GB VRAM, mittlere CPU-Laufzeit.	PyTorch & ONNX-Runtime gut verfügbar; nativer GGML-Support spärlicher als bei HTDemucs.	Optionales externes Separator-Backend hinter derselben Host-/Plugin-Schnittstelle.
+4. Zweistufiger Diskriminativ-Pfad (Separation + gezieltes De-Bleed/De-Reverb)	Stufe 1: Mel-Band-RoFormer oder HTDemucs. Stufe 2: Optionales, rein spektrales De-Reverb/De-Bleed (nur wenn Bleed-Test es rechtfertigt). Kein generatives Neusynthetisieren.	Abhängig von gewählten Checkpoints beider Stufen (jede Stufe einzeln lizenzprüfen).	~1.5–2× Laufzeit von Stufe 1; VRAM sequentiell wie Stufe 1.	Über ONNX Runtime in derselben Host-Pipeline gut orchestrierbar.	Host-Applikation / separates Audio-Processing-Plugin.
+5. ACE-Step-internes extract-Tuning (Baseline ausreizen)	Fix von engine_task_test.cpp-Defaults (keyscale=""), shift=1.0 vs. 3.0, guidance_scale-Sweep, Base BF16 vs. Q8_0 (und ggf. XL-Base).	Bestehende ACE-Step-1.5-Lizenz (Apache-2.0 für Code/Modelle laut Upstream-Repo).	Wie bisher (50 Steps Base; BF16 ca. 2× Speicher ggü. Q8_0).	Minimaler Aufwand (nur Parameter/Test-Harness/Guard).	Gehört direkt in ace-step-1.5-gguf (Qualitätssicherung des vorhandenen Features — aber mit realistischer Erwartung: schlägt keine dedizierte diskriminative Separation).
+
+Hinweis zu SFT-Stems / Base vs. Turbo: Laut ACE-Step-Modellmatrix unterstützen nur Base (und XL-Base) den Task extract; sft und turbo sind dafür nicht trainiert. Reines Wechseln auf SFT/Turbo löst extract also nicht.
+D. Verbindliches Test- und Abnahmeprotokoll (für jede Optimierung)
+
+Keine Optimierung darf als „verbessert“ gelten, bevor sie diesen Vergleich durchlaufen hat:
+
+    Minimaler Test & Kontroll-Fixtures (mindestens 4 Quellen, alle 48 kHz Stereo PCM16):
+
+        Sweet Dreams (30 s, moderner Synth/Pop-Mix mit klaren Vocals),
+
+        Retro-Fixture (Die Gedanken sind frei, 30 s, historische/kratzige Quelle),
+
+        Saubere moderne Pop-/Acoustic-Aufnahme (trockene Lead-Vocal + klare Instrumente),
+
+        Reines Instrumental (Negativkontrolle): Misst direkt, wie viel Nicht-Vocal-Energie fälschlich durchgelassen/halluziniert wird,
+
+        (Empfohlen für harte Zahlen): Synthetischer Ground-Truth-Mix aus bekannten Einzelstems (z. B. freier Multitrack/MUSDB18-Testclip), da SDR/SI-SDR nur gegen echte Referenz-Vocals mathematisch berechenbar ist.
+
+    Referenzvergleich: Direktes A/B gegen die aktuelle Baseline (acestep-v15-base-Q8_0, 50 Steps) bei identischer Eingabe, Sample-Rate und Kanalzahl.
+
+    Objektive technische Messwerte (strikt getrennt von Hörqualität):
+
+        Dauer-Differenz (|dur_out - dur_in|), Sample-Rate (48000 Hz), Kanalintegrität (Stereo-Korrelation / L-R-Pegelbalance / kein unbeabsichtigter Mono-Kollaps), Peak/RMS/Clipping/DC-Offset,
+
+        Auf Ground-Truth-Mix: SDR, SI-SDR, SIR (Begleit-Unterdrückung/Bleed), SAR (Artefakte),
+
+        Auf Instrumental-Negativkontrolle: Rest-RMS / Peak (dBFS),
+
+        Laufzeit (Wall-Time / Real-Time-Factor) und Peak-RAM/VRAM.
+
+    Menschliche Hörkriterien (getrennt bewerten, keine Sammelnote):
+
+        Vocal-Übertragungsfehler (fehlende Konsonanten, verschluckte Silben, Lautstärkeeinbrüche),
+
+        Begleitmusik-Leak (durchdringende Drums/Synth/Bass/Gitarre unter und zwischen Phrasen),
+
+        Geräusche/Artefakte (metallisches Zwitschern, Rauschen, Pumpen),
+
+        Vocal-Phasing & Stereo-Stabilität (Kammfilter, wandernde Mitte),
+
+        Timbre-Treue (bleibt die Originalstimme unverfälscht?).
+
+5. Konkrete Vorschläge für die nächsten minimalen Schritte
+Schritt 1 — Sofortige Null-Code-Diagnostik (lokal auf vorhandenen Daten/Modellen)
+
+    Ziel: Ursachen 100 % absichern, bevor auch nur eine Zeile geändert wird.
+
+    Aktionen:
+
+        Im bestehenden Repro-Sweep (anke-prehandoff-repro-2026-12-23): inference_steps prüfen und SHA-256 von 0.95 vs. 0.90 sowie 0.70 vs. 0.65 (gleicher Seed) vergleichen.
+
+        Isolierten cover-nofsq 1.0-Differenztest fahren (Original-Lyrics vs. neuer Text vs. [Instrumental], identischer Seed).
+
+        understand auf Sweet Dreams 30 s ausführen.
+
+    Risiko / Rollback: Keines (reine Messläufe).
+
+Schritt 2 — Kleiner, gezielter Code-Fix für die gefundenen Paritäts-/Harness-Lücken (nach Freigabe)
+
+    Betroffene Dateien:
+
+        tests/integration/engine_task_test.cpp: Defaults für keyscale und timesignature von "C major"/"4/4" auf "" ändern (damit extract ohne explizite Metadaten sauber N/A sendet).
+
+        tests/e2e/engine-task-matrix.json: Base-extract-Case auf shift: 1 (Base-Default) prüfen/ergänzen.
+
+        src/acestep/engine.cpp: Upstream-Guard ergänzen, sodass thinking bei DIRECT_CONDITIONING_TASKS (extract, lego, complete, repaint, cover, cover-nofsq) nicht versehentlich LM-Captions/Codes generiert (mit Log-Hinweis).
+
+        src/acestep/pipeline-understand.cpp: 1-Zeilen-Fix fsq->use_flash_attn = ctx->params.use_fa && (fsq->backend != fsq->cpu_backend); für spätere CUDA-Parität.
+
+    Risikobewertung: Sehr niedrig. Keine ABI-Änderung an include/acestep/engine.hpp, keine Änderung an DiT-Kernels. Einziger zu prüfender Punkt: Bestehende Aufrufer, die bewusst thinking=true + cover kombinieren wollten — falls das gewünscht bleiben soll, den Guard nur auf extract/lego/complete beschränken.
+
+    Minimaler Test: ctest (11/11 + neuer Unit-Test für den extract-Prompt/Guard) sowie A/B-extract-Lauf auf Sweet Dreams (shift=1.0, keyscale="" vs. alte Baseline, plus optional Base BF16 vs. Q8_0).
+
+    Rollback / Reviewpunkt: Ein isolierter Commit; jederzeit sauber über git revert rückgängig machbar; Reviewpunkt direkt nach dem Sweet Dreams-A/B-Hörvergleich.
+
+Schritt 3 — Externer Separation-Benchmark (Architekturentscheidung für „maximal präzise, sauber“)
+
+    Ziel: Belegen (nicht annehmen!), wie groß der reale Abstand zwischen ACE-Step extract und dedizierter diskriminativer Separation auf deinen Fixtures ist.
+
+    Umsetzung: Außerhalb des ace-step-1.5-gguf-Core-Repos ein minimales Vergleichs-Setup mit HTDemucs (htdemucs_ft via demucs.cpp oder ONNX) und Mel-Band-RoFormer (MIT-lizenzierter Checkpoint via ONNX Runtime) gegen die bereinigte ACE-Step-Base-Baseline auf allen 4 Kontroll-Fixtures + Ground-Truth-Mix fahren.
+
+    Reviewpunkt: Erst wenn objektive Metriken (SDR/SI-SDR/Instrumental-Leak) und deine menschliche Hörprüfung klar belegen, welches Modell gewinnt und welche Lizenz für deinen Einsatzzweck zulässig ist, entscheiden wir über eine schlanke Host-App-/Plugin-Integration — und halten ace-step-1.5-gguf komplett bloatfrei.
+
+Sag einfach Bescheid, ob wir nach deinem lokalen Schritt-1-Check direkt Schritt 2 umsetzen sollen (inkl. deiner Vorgabe, ob der LM-Guard nur für extract/lego/complete oder alle Direct-Conditioning-Tasks gelten soll).

@@ -1,0 +1,285 @@
+{
+    "schema_version":  1,
+    "run_id":  "20261221T123014446Z",
+    "started_at_utc":  "2026-12-21T12:30:14.4507062Z",
+    "completed_at_utc":  "2026-12-21T12:30:23.3112813Z",
+    "benchmark":  {
+                      "schema_version":  1,
+                      "benchmark":  "acestep.native",
+                      "case_id":  "text2music-turbo-10s",
+                      "build":  {
+                                    "backend":  "cuda",
+                                    "compiler":  "MSVC 19.50.35722.0",
+                                    "revision":  "6fce76b",
+                                    "profiling_enabled":  false
+                                },
+                      "load_seconds":  0.0041251,
+                      "warmup_seconds":  [
+                                             2.4862382
+                                         ],
+                      "runs":  [
+                                   {
+                                       "index":  1,
+                                       "generation_seconds":  0.527644,
+                                       "audio_samples":  480000,
+                                       "sample_rate":  48000,
+                                       "seed":  20250417,
+                                       "audio_metrics":  {
+                                                             "duration_seconds":  10,
+                                                             "peak_abs":  0.891250908,
+                                                             "rms":  0.106083251,
+                                                             "non_finite_samples":  0,
+                                                             "clipped_samples":  0,
+                                                             "audio_codes_count":  0,
+                                                             "pcm_fnv1a_64":  "4adaabc3ecb1fe31"
+                                                         }
+                                   },
+                                   {
+                                       "index":  2,
+                                       "generation_seconds":  0.5257756,
+                                       "audio_samples":  480000,
+                                       "sample_rate":  48000,
+                                       "seed":  20250417,
+                                       "audio_metrics":  {
+                                                             "duration_seconds":  10,
+                                                             "peak_abs":  0.891250908,
+                                                             "rms":  0.106083251,
+                                                             "non_finite_samples":  0,
+                                                             "clipped_samples":  0,
+                                                             "audio_codes_count":  0,
+                                                             "pcm_fnv1a_64":  "4adaabc3ecb1fe31"
+                                                         }
+                                   },
+                                   {
+                                       "index":  3,
+                                       "generation_seconds":  0.5267505,
+                                       "audio_samples":  480000,
+                                       "sample_rate":  48000,
+                                       "seed":  20250417,
+                                       "audio_metrics":  {
+                                                             "duration_seconds":  10,
+                                                             "peak_abs":  0.891250908,
+                                                             "rms":  0.106083251,
+                                                             "non_finite_samples":  0,
+                                                             "clipped_samples":  0,
+                                                             "audio_codes_count":  0,
+                                                             "pcm_fnv1a_64":  "4adaabc3ecb1fe31"
+                                                         }
+                                   }
+                               ],
+                      "summary":  {
+                                      "mean_generation_seconds":  0.526723367,
+                                      "median_generation_seconds":  0.5267505,
+                                      "min_generation_seconds":  0.5257756,
+                                      "max_generation_seconds":  0.527644
+                                  },
+                      "configuration":  {
+                                            "runs":  3,
+                                            "warmup_runs":  1,
+                                            "residency":  "keep-loaded",
+                                            "threads":  0,
+                                            "max_seq":  8192,
+                                            "use_flash_attention":  true,
+                                            "task_type":  "text2music",
+                                            "duration_seconds":  10,
+                                            "inference_steps":  8,
+                                            "seed":  20250417,
+                                            "bpm":  120,
+                                            "guidance_scale":  7,
+                                            "shift":  1,
+                                            "thinking":  false,
+                                            "use_cot_caption":  false,
+                                            "use_cot_metas":  false,
+                                            "use_cot_language":  false
+                                        }
+                  },
+    "profiling":  {
+                      "enabled":  false,
+                      "clock":  "monotonic host wall clock",
+                      "scope_semantics":  "inclusive; nested stage durations overlap",
+                      "event_count":  16
+                  },
+    "profile_events":  [
+                           {
+                               "phase":  "warmup",
+                               "run_index":  1,
+                               "stage":  "model.load.text_encoder",
+                               "elapsed_ms":  373,
+                               "source":  "runtime_log"
+                           },
+                           {
+                               "phase":  "warmup",
+                               "run_index":  1,
+                               "stage":  "model.load.condition_encoder",
+                               "elapsed_ms":  242,
+                               "source":  "runtime_log"
+                           },
+                           {
+                               "phase":  "warmup",
+                               "run_index":  1,
+                               "stage":  "synth.condition_encoder.batch",
+                               "elapsed_ms":  21.4,
+                               "source":  "runtime_log",
+                               "batch_index":  0,
+                               "text_tokens":  78,
+                               "lyric_tokens":  11,
+                               "encoded_sequence_length":  90
+                           },
+                           {
+                               "phase":  "warmup",
+                               "run_index":  1,
+                               "stage":  "model.load.dit",
+                               "elapsed_ms":  602,
+                               "source":  "runtime_log"
+                           },
+                           {
+                               "phase":  "warmup",
+                               "run_index":  1,
+                               "stage":  "synth.dit_generate",
+                               "elapsed_ms":  245.4,
+                               "source":  "runtime_log",
+                               "milliseconds_per_sample":  245.4
+                           },
+                           {
+                               "phase":  "warmup",
+                               "run_index":  1,
+                               "stage":  "model.load.vae_decoder",
+                               "elapsed_ms":  554,
+                               "source":  "runtime_log"
+                           },
+                           {
+                               "phase":  "warmup",
+                               "run_index":  1,
+                               "stage":  "synth.vae_decode.batch",
+                               "elapsed_ms":  343.5,
+                               "source":  "runtime_log",
+                               "batch_index":  0
+                           },
+                           {
+                               "phase":  "measurement",
+                               "run_index":  1,
+                               "stage":  "synth.condition_encoder.batch",
+                               "elapsed_ms":  4.4,
+                               "source":  "runtime_log",
+                               "batch_index":  0,
+                               "text_tokens":  78,
+                               "lyric_tokens":  11,
+                               "encoded_sequence_length":  90
+                           },
+                           {
+                               "phase":  "measurement",
+                               "run_index":  1,
+                               "stage":  "synth.dit_generate",
+                               "elapsed_ms":  187.9,
+                               "source":  "runtime_log",
+                               "milliseconds_per_sample":  187.9
+                           },
+                           {
+                               "phase":  "measurement",
+                               "run_index":  1,
+                               "stage":  "synth.vae_decode.batch",
+                               "elapsed_ms":  322.1,
+                               "source":  "runtime_log",
+                               "batch_index":  0
+                           },
+                           {
+                               "phase":  "measurement",
+                               "run_index":  2,
+                               "stage":  "synth.condition_encoder.batch",
+                               "elapsed_ms":  4.4,
+                               "source":  "runtime_log",
+                               "batch_index":  0,
+                               "text_tokens":  78,
+                               "lyric_tokens":  11,
+                               "encoded_sequence_length":  90
+                           },
+                           {
+                               "phase":  "measurement",
+                               "run_index":  2,
+                               "stage":  "synth.dit_generate",
+                               "elapsed_ms":  187.4,
+                               "source":  "runtime_log",
+                               "milliseconds_per_sample":  187.4
+                           },
+                           {
+                               "phase":  "measurement",
+                               "run_index":  2,
+                               "stage":  "synth.vae_decode.batch",
+                               "elapsed_ms":  320.9,
+                               "source":  "runtime_log",
+                               "batch_index":  0
+                           },
+                           {
+                               "phase":  "measurement",
+                               "run_index":  3,
+                               "stage":  "synth.condition_encoder.batch",
+                               "elapsed_ms":  4.5,
+                               "source":  "runtime_log",
+                               "batch_index":  0,
+                               "text_tokens":  78,
+                               "lyric_tokens":  11,
+                               "encoded_sequence_length":  90
+                           },
+                           {
+                               "phase":  "measurement",
+                               "run_index":  3,
+                               "stage":  "synth.dit_generate",
+                               "elapsed_ms":  187.4,
+                               "source":  "runtime_log",
+                               "milliseconds_per_sample":  187.4
+                           },
+                           {
+                               "phase":  "measurement",
+                               "run_index":  3,
+                               "stage":  "synth.vae_decode.batch",
+                               "elapsed_ms":  322,
+                               "source":  "runtime_log",
+                               "batch_index":  0
+                           }
+                       ],
+    "inputs":  {
+                   "case_path":  "D:\\github-repositorys\\CPP\\cpp-released-components\\ace-step-1.5-gguf\\benchmarks\\cases\\text2music-turbo.json",
+                   "case_sha256":  "abe20f32c3deb34f916ec69b7d8c2a1edaf6ea550286af96e94df40c46f57f0d",
+                   "executable_path":  "D:\\github-repositorys\\CPP\\cpp-released-components\\ace-step-1.5-gguf\\.builds\\CUDA\\Release\\benchmarks\\Release\\acestep-benchmark.exe",
+                   "executable_sha256":  "2e95d70327ca27705bb108534c954c793787b9cf4dfc44532d9aaed78f6bd9f1",
+                   "models":  {
+                                  "lm":  {
+                                             "path":  "D:\\github-repositorys\\CPP\\cpp-released-components\\ace-step-1.5-gguf\\.models\\gguf\\lm\\acestep-5Hz-lm-0.6B-Q8_0.gguf",
+                                             "size_bytes":  709655392,
+                                             "sha256":  "60edcb327be6cb589087ac6f993e46f16466e03ab25ce798eccf4ab599812588"
+                                         },
+                                  "text_encoder":  {
+                                                       "path":  "D:\\github-repositorys\\CPP\\cpp-released-components\\ace-step-1.5-gguf\\.models\\gguf\\text-encoder\\Qwen3-Embedding-0.6B-Q8_0.gguf",
+                                                       "size_bytes":  638351488,
+                                                       "sha256":  "33ee8d63063b950f2dd7b6677bb70d1033d3d4f94d7ec260e5c484a3749ed313"
+                                                   },
+                                  "dit":  {
+                                              "path":  "D:\\github-repositorys\\CPP\\cpp-released-components\\ace-step-1.5-gguf\\.models\\gguf\\dit\\acestep-v15-turbo-Q8_0.gguf",
+                                              "size_bytes":  2548386208,
+                                              "sha256":  "28a90f1df514139d54e8175a934b683980bb0526c37922062439cb27fb354976"
+                                          },
+                                  "vae":  {
+                                              "path":  "D:\\github-repositorys\\CPP\\cpp-released-components\\ace-step-1.5-gguf\\.models\\gguf\\vae\\vae-Q8_0.gguf",
+                                              "size_bytes":  337391008,
+                                              "sha256":  "500f67fe69cb691708d944701632fedfb679daf5a1c99826d04e23bc5c54f492"
+                                          }
+                              }
+               },
+    "environment":  {
+                        "computer":  "DESKTOP-8MJ5R46",
+                        "processor":  "AMD Ryzen 7 9800X3D 8-Core Processor           ",
+                        "physical_memory_bytes":  33396543488,
+                        "operating_system":  "Microsoft Windows 11 Pro",
+                        "os_version":  "10.0.26200",
+                        "gpus":  [
+                                     {
+                                         "name":  "NVIDIA GeForce RTX 3060",
+                                         "driver_version":  "32.0.15.9186"
+                                     },
+                                     {
+                                         "name":  "AMD Radeon(TM) Graphics",
+                                         "driver_version":  "32.0.21030.2001"
+                                     }
+                                 ]
+                    }
+}

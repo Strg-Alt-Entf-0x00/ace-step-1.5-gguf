@@ -403,7 +403,12 @@ std::expected<GenerationResult, std::string> Engine::generate(
             }
         }
     }
-    if (request.thinking) {
+    const bool skip_lm = is_direct_conditioning_task(base_request.task_type);
+    if (request.thinking && skip_lm) {
+        fprintf(stderr, "[Engine] Skipping LM for direct-conditioning task_type='%s' - using DiT directly\n",
+                base_request.task_type.c_str());
+    }
+    if (request.thinking && !skip_lm) {
         ACESTEP_PROFILE_SCOPE("engine.generate.language_model");
         const int lm_batch_size = std::clamp(
             request.lm_batch_size, 1, std::min(request.batch_size, impl_->options.max_batch));

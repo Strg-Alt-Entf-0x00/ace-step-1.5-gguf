@@ -1,0 +1,13 @@
+{
+  "schema_version": 1,
+  "benchmark": "acestep.native",
+  "case_id": "text2music-turbo-thinking-30s",
+  "build": {"backend": "cuda", "compiler": "MSVC 19.50.35722.0", "revision": "7ce1c73", "profiling_enabled": false},
+  "load_seconds": 0.0242703,
+  "warmup_seconds": [],
+  "runs": [
+    {"index": 1, "generation_seconds": 22.8650304, "audio_samples": 1420800, "sample_rate": 48000, "seed": 20250417, "audio_metrics": {"duration_seconds": 29.6, "peak_abs": 0.891250849, "rms": 0.201728492, "non_finite_samples": 0, "clipped_samples": 0, "audio_codes_count": 148, "pcm_fnv1a_64": "6c64284189646fea"}}
+  ],
+  "summary": {"mean_generation_seconds": 22.8650304, "median_generation_seconds": 22.8650304, "min_generation_seconds": 22.8650304, "max_generation_seconds": 22.8650304},
+  "configuration": {"runs": 1, "warmup_runs": 0, "residency": "strict", "threads": 0, "max_seq": 8192, "use_flash_attention": true, "task_type": "text2music", "duration_seconds": 30, "inference_steps": 8, "seed": 20250417, "bpm": 120, "guidance_scale": 1, "shift": 3, "thinking": true, "use_cot_caption": false, "use_cot_metas": false, "use_cot_language": false}
+}

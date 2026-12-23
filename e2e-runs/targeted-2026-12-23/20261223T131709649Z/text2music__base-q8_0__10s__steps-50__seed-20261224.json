@@ -1,0 +1,80 @@
+{
+    "case_id":  "text2music__base-q8_0__10s__steps-50__seed-20261224",
+    "status":  "passed",
+    "technical_status":  "passed",
+    "quality_status":  "not_assessed",
+    "error":  null,
+    "exit_code":  0,
+    "elapsed_seconds":  73.614,
+    "operation":  "generate",
+    "request":  {
+                    "id":  "text2music__base-q8_0__10s__steps-50__seed-20261224",
+                    "operation":  "generate",
+                    "task_type":  "text2music",
+                    "models":  {
+                                   "lm":  "acestep-5Hz-lm-1.7B-Q8_0.gguf",
+                                   "text_encoder":  "Qwen3-Embedding-0.6B-Q8_0.gguf",
+                                   "dit":  "acestep-v15-base-Q8_0.gguf",
+                                   "vae":  "vae-BF16.gguf"
+                               },
+                    "duration_seconds":  10,
+                    "expected_duration_seconds":  10,
+                    "duration_tolerance_seconds":  1.0,
+                    "inference_steps":  50,
+                    "guidance_scale":  7,
+                    "shift":  3,
+                    "seed":  20261224,
+                    "thinking":  true,
+                    "instrumental":  true,
+                    "caption":  "A memorable German folk melody with a warm acoustic guitar and an intimate traditional arrangement.",
+                    "lyrics":  "[Instrumental]"
+                },
+    "models":  {
+                   "lm":  {
+                              "file":  "acestep-5Hz-lm-1.7B-Q8_0.gguf",
+                              "sha256":  "15D1747A057549B6D555E1E1EEAE8B8AD6F34070AD452B0829E06898289A6B64"
+                          },
+                   "text_encoder":  {
+                                        "file":  "Qwen3-Embedding-0.6B-Q8_0.gguf",
+                                        "sha256":  "33EE8D63063B950F2DD7B6677BB70D1033D3D4F94D7EC260E5C484A3749ED313"
+                                    },
+                   "dit":  {
+                               "file":  "acestep-v15-base-Q8_0.gguf",
+                               "sha256":  "F838534CCA661CEB38ED45B6B5787CA4F8DE523DA7DCAC7F6CFF2FF6E944F5F4"
+                           },
+                   "vae":  {
+                               "file":  "vae-BF16.gguf",
+                               "sha256":  "0599862AC5D15CD308E1D2E368373AEA6C02E25EBD1737AD4A4562A0901B0EF8"
+                           }
+               },
+    "input":  null,
+    "result":  {
+                   "status":  "passed",
+                   "technical_status":  "passed",
+                   "quality_status":  "not_assessed",
+                   "case_id":  "text2music__base-q8_0__10s__steps-50__seed-20261224",
+                   "operation":  "generate",
+                   "task_type":  "text2music",
+                   "duration_seconds":  9.600000,
+                   "sample_rate_hz":  48000,
+                   "sample_count":  921600,
+                   "peak_abs":  0.891251,
+                   "rms":  0.139122,
+                   "non_finite_samples":  0,
+                   "clipped_samples":  0,
+                   "audio_codes_count":  48,
+                   "lyrics_characters":  14,
+                   "expected_duration_seconds":  10.000000,
+                   "duration_tolerance_seconds":  1.000000,
+                   "load_seconds":  0.003981,
+                   "operation_seconds":  73.528053,
+                   "duration_ok":  true
+               },
+    "output":  {
+                   "file":  "text2music__base-q8_0__10s__steps-50__seed-20261224.wav",
+                   "bytes":  1843244,
+                   "sha256":  "FB5A21FE3B26F70C59B2F6AC54EA78ACBAD094C04E6BA439726B72DE3ACE80C9"
+               },
+    "stdout_log":  "text2music__base-q8_0__10s__steps-50__seed-20261224.stdout.log",
+    "stderr_log":  "text2music__base-q8_0__10s__steps-50__seed-20261224.stderr.log"
+}

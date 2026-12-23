@@ -1,0 +1,22 @@
+{
+    "id":  "cover-nofsq__turbo-q8_0__source-30s__steps-8__seed-20261226",
+    "operation":  "generate",
+    "task_type":  "cover-nofsq",
+    "models":  {
+                   "lm":  "acestep-5Hz-lm-1.7B-Q8_0.gguf",
+                   "text_encoder":  "Qwen3-Embedding-0.6B-Q8_0.gguf",
+                   "dit":  "acestep-v15-turbo-Q8_0.gguf",
+                   "vae":  "vae-BF16.gguf"
+               },
+    "source_audio":  true,
+    "reference_audio":  true,
+    "duration_seconds":  30,
+    "inference_steps":  8,
+    "guidance_scale":  1,
+    "shift":  3,
+    "seed":  20261226,
+    "thinking":  false,
+    "instrumental":  false,
+    "caption":  "Rearrange this German folk song gently and preserve the source melody and vocal character.",
+    "audio_cover_strength":  1
+}

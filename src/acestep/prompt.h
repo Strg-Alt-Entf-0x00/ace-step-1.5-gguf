@@ -104,12 +104,12 @@ static bool parse_cot_and_lyrics(const std::string & text, AcePrompt * out) {
         size_t cp = cot.find("caption:");
         if (cp != std::string::npos) {
             cp += 8;
-            size_t end = cot.find("\nduration:", cp);
-            if (end == std::string::npos) {
-                end = cot.find("\nkeyscale:", cp);
-            }
-            if (end == std::string::npos) {
-                end = cot.size();
+            size_t end = cot.size();
+            for (const char * marker : { "\nduration:", "\ngenres:", "\nkeyscale:", "\nlanguage:", "\ntimesignature:" }) {
+                size_t pos = cot.find(marker, cp);
+                if (pos != std::string::npos && pos < end) {
+                    end = pos;
+                }
             }
             std::string full_cap = cot.substr(cp, end - cp);
             // Trim and collapse whitespace

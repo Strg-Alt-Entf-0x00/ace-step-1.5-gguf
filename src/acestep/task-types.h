@@ -15,6 +15,14 @@ inline constexpr const char * TASK_LEGO        = "lego";
 inline constexpr const char * TASK_EXTRACT     = "extract";
 inline constexpr const char * TASK_COMPLETE    = "complete";
 
+// Direct-conditioning tasks match upstream acestep/inference.py DIRECT_CONDITIONING_TASKS:
+// these tasks condition DiT directly on source audio and must skip the LM phase so
+// LM-generated audio codes / captions do not pre-empt or conflict with source audio.
+static inline bool is_direct_conditioning_task(const std::string & task_type) {
+    return task_type == TASK_COVER || task_type == TASK_COVER_NOFSQ || task_type == TASK_REPAINT ||
+           task_type == TASK_EXTRACT || task_type == TASK_COMPLETE || task_type == TASK_LEGO;
+}
+
 // Solver identifiers (DiT diffusion sampler, see src/solvers).
 // The string is the canonical solver name resolved by solver_lookup().
 inline constexpr const char * SOLVER_EULER  = "euler";

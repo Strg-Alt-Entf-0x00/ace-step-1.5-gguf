@@ -860,10 +860,16 @@ void ops_init_noise(const AceSynth * ctx, const AceRequest * reqs, int batch_n, 
         // recalculate s.cover_steps with remaining steps
         if (s.cover_steps >= 0) {
             s.cover_steps = (int) ((float) s.num_steps * s.rr.audio_cover_strength);
+            fprintf(stderr,
+                    "[Init-Noise] cover_noise_strength=%.2f -> noise_level=%.4f, nearest_t=%.4f, "
+                    "remaining_steps=%d, recalculated_cover_steps=%d/%d\n",
+                    s.rr.cover_noise_strength, effective_noise_level, nearest_t, s.num_steps, s.cover_steps,
+                    s.num_steps);
+        } else {
+            fprintf(stderr,
+                    "[Init-Noise] cover_noise_strength=%.2f -> noise_level=%.4f, nearest_t=%.4f, remaining_steps=%d\n",
+                    s.rr.cover_noise_strength, effective_noise_level, nearest_t, s.num_steps);
         }
-        fprintf(stderr,
-                "[Init-Noise] cover_noise_strength=%.2f -> noise_level=%.4f, nearest_t=%.4f, remaining_steps=%d\n",
-                s.rr.cover_noise_strength, effective_noise_level, nearest_t, s.num_steps);
     }
 
     // DiT Generate

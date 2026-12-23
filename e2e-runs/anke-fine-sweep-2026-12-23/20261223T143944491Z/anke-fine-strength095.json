@@ -1,0 +1,86 @@
+{
+    "case_id":  "anke-fine-strength095",
+    "status":  "passed",
+    "technical_status":  "passed",
+    "quality_status":  "not_assessed",
+    "error":  null,
+    "exit_code":  0,
+    "elapsed_seconds":  49.06,
+    "operation":  "generate",
+    "request":  {
+                    "id":  "anke-fine-strength095",
+                    "operation":  "generate",
+                    "task_type":  "cover-nofsq",
+                    "models":  {
+                                   "lm":  "acestep-5Hz-lm-1.7B-Q8_0.gguf",
+                                   "text_encoder":  "Qwen3-Embedding-0.6B-Q8_0.gguf",
+                                   "dit":  "acestep-v15-turbo-Q8_0.gguf",
+                                   "vae":  "vae-BF16.gguf"
+                               },
+                    "source_audio":  true,
+                    "reference_audio":  true,
+                    "duration_seconds":  30,
+                    "inference_steps":  8,
+                    "guidance_scale":  1,
+                    "shift":  3,
+                    "seed":  20261230,
+                    "thinking":  false,
+                    "instrumental":  false,
+                    "vocal_language":  "de",
+                    "caption":  "A playful, clear German folk cover. Preserve the source structure but sing the supplied new lyrics.",
+                    "lyrics":  "[Verse 1]\nDie Anke kocht Haferbrei,\njeden Morgen ist sie frei.\nLöffel links und Teller rechts,\nAnke tanzt auf dem Speck.",
+                    "audio_cover_strength":  0.95,
+                    "cover_noise_strength":  0.1
+                },
+    "models":  {
+                   "lm":  {
+                              "file":  "acestep-5Hz-lm-1.7B-Q8_0.gguf",
+                              "sha256":  "15D1747A057549B6D555E1E1EEAE8B8AD6F34070AD452B0829E06898289A6B64"
+                          },
+                   "text_encoder":  {
+                                        "file":  "Qwen3-Embedding-0.6B-Q8_0.gguf",
+                                        "sha256":  "33EE8D63063B950F2DD7B6677BB70D1033D3D4F94D7EC260E5C484A3749ED313"
+                                    },
+                   "dit":  {
+                               "file":  "acestep-v15-turbo-Q8_0.gguf",
+                               "sha256":  "28A90F1DF514139D54E8175A934B683980BB0526C37922062439CB27FB354976"
+                           },
+                   "vae":  {
+                               "file":  "vae-BF16.gguf",
+                               "sha256":  "0599862AC5D15CD308E1D2E368373AEA6C02E25EBD1737AD4A4562A0901B0EF8"
+                           }
+               },
+    "input":  {
+                  "file":  "die-gedanken-sind-frei__source-30s__48k-stereo-pcm16.wav",
+                  "sha256":  "54C49646B5DAB5C855441BC1E14CB676A20AEEC198E2BD1D149AEFE6587F11AC"
+              },
+    "result":  {
+                   "status":  "passed",
+                   "technical_status":  "passed",
+                   "quality_status":  "not_assessed",
+                   "case_id":  "anke-fine-strength095",
+                   "operation":  "generate",
+                   "task_type":  "cover-nofsq",
+                   "duration_seconds":  30.000000,
+                   "sample_rate_hz":  48000,
+                   "sample_count":  2880000,
+                   "peak_abs":  0.891251,
+                   "rms":  0.169786,
+                   "non_finite_samples":  0,
+                   "clipped_samples":  0,
+                   "audio_codes_count":  0,
+                   "lyrics_characters":  121,
+                   "expected_duration_seconds":  30.000000,
+                   "duration_tolerance_seconds":  0.900000,
+                   "load_seconds":  0.004070,
+                   "operation_seconds":  48.908611,
+                   "duration_ok":  true
+               },
+    "output":  {
+                   "file":  "anke-fine-strength095.wav",
+                   "bytes":  5760044,
+                   "sha256":  "E6D7248195979CF07F671B8EFBDFF926710DF64E439DDECF923CD2BDCB5C4371"
+               },
+    "stdout_log":  "anke-fine-strength095.stdout.log",
+    "stderr_log":  "anke-fine-strength095.stderr.log"
+}

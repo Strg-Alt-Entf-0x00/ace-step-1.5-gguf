@@ -469,8 +469,8 @@ int main(int argc, char** argv) {
         request.lyrics = get_string(root, "lyrics");
         request.instrumental = get_boolean(root, "instrumental", false);
         request.vocal_language = get_string(root, "vocal_language", "unknown");
-        request.keyscale = get_string(root, "keyscale", "C major");
-        request.timesignature = get_string(root, "timesignature", "4/4");
+        request.keyscale = get_string(root, "keyscale", "");
+        request.timesignature = get_string(root, "timesignature", "");
         request.track = get_string(root, "track");
         request.duration_seconds = static_cast<float>(
             get_number(root, "duration_seconds", 10.0));

@@ -1,0 +1,21 @@
+{
+    "id":  "text2music__base-q8_0__10s__steps-50__seed-20261224",
+    "operation":  "generate",
+    "task_type":  "text2music",
+    "models":  {
+                   "lm":  "acestep-5Hz-lm-1.7B-Q8_0.gguf",
+                   "text_encoder":  "Qwen3-Embedding-0.6B-Q8_0.gguf",
+                   "dit":  "acestep-v15-base-Q8_0.gguf",
+                   "vae":  "vae-BF16.gguf"
+               },
+    "duration_seconds":  10,
+    "expected_duration_seconds":  10,
+    "inference_steps":  50,
+    "guidance_scale":  7,
+    "shift":  3,
+    "seed":  20261224,
+    "thinking":  true,
+    "instrumental":  true,
+    "caption":  "A memorable German folk melody with a warm acoustic guitar and an intimate traditional arrangement.",
+    "lyrics":  "[Instrumental]"
+}

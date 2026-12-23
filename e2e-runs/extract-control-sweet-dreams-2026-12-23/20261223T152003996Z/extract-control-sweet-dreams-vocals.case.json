@@ -1,0 +1,19 @@
+{
+    "id":  "extract-control-sweet-dreams-vocals",
+    "operation":  "generate",
+    "task_type":  "extract",
+    "models":  {
+                   "lm":  "acestep-5Hz-lm-1.7B-Q8_0.gguf",
+                   "text_encoder":  "Qwen3-Embedding-0.6B-Q8_0.gguf",
+                   "dit":  "acestep-v15-base-Q8_0.gguf",
+                   "vae":  "vae-BF16.gguf"
+               },
+    "source_audio":  true,
+    "duration_seconds":  30,
+    "inference_steps":  50,
+    "guidance_scale":  7,
+    "shift":  3,
+    "seed":  20261231,
+    "thinking":  false,
+    "track":  "vocals"
+}

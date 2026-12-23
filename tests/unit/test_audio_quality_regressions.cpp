@@ -168,6 +168,181 @@ bool test_understand_prompt_and_metadata_fsm() {
         parsed.lyrics != "Die Gedanken sind frei") {
         return fail("parse_cot_and_lyrics failed to parse <think>-wrapped CoT output");
     }
+
+    // Verify multi-line caption stops before \ngenres: (does not swallow genres/keyscale)
+    AcePrompt parsed_genres{};
+    const bool ok_genres = parse_cot_and_lyrics(
+        "<think>\nbpm: 115\ncaption: Dramatic folk arrangement\n  with warm strings.\n"
+        "genres: Folk, Acoustic\nkeyscale: D minor\nlanguage: de\ntimesignature: 4\n</think>\nTest",
+        &parsed_genres);
+    if (!ok_genres || parsed_genres.caption != "Dramatic folk arrangement with warm strings." ||
+        parsed_genres.keyscale != "D minor" || parsed_genres.vocal_language != "de") {
+        return fail("parse_cot_and_lyrics swallowed genres/fields into caption: '" + parsed_genres.caption + "'");
+    }
+    return true;
+}
+
+// 2b. MetadataFSM regressions proven from local E2E runs:
+//     (a) YAML space-after-colon in value prefix trees and forced injections ("bpm: 115\n")
+//     (b) Merged ".\n" BPE token ending CAPTION_VALUE must trigger caption_pending_newline
+//     (c) Unrecognized "genres:" line after caption must not jam caption_ending forever
+//     (d) LANGUAGE_VALUE rejects invalid language "zxx" after merged ".\n" + "genres:"
+//     (e) Merged ": " token after field name must not emit double space on forced value
+//     (f) Direct-conditioning task predicate matches upstream DIRECT_CONDITIONING_TASKS
+bool test_metadata_fsm_yaml_spacing_and_merged_newline_regressions() {
+    BPETokenizer bpe = make_byte_bpe();
+    // Add realistic merged BPE tokens: ".\n" and ": "
+    const int tok_dot_nl = static_cast<int>(bpe.id_to_str.size());
+    const std::string dot_nl_sym = bpe.byte2str[static_cast<unsigned char>('.')] +
+                                   bpe.byte2str[static_cast<unsigned char>('\n')];
+    bpe.id_to_str.push_back(dot_nl_sym);
+    bpe.vocab[dot_nl_sym] = tok_dot_nl;
+
+    const int tok_colon_sp = static_cast<int>(bpe.id_to_str.size());
+    const std::string colon_sp_sym = bpe.byte2str[static_cast<unsigned char>(':')] +
+                                     bpe.byte2str[static_cast<unsigned char>(' ')];
+    bpe.id_to_str.push_back(colon_sp_sym);
+    bpe.vocab[colon_sp_sym] = tok_colon_sp;
+    bpe.n_vocab = static_cast<int>(bpe.id_to_str.size());
+
+    constexpr int V = TOKEN_THINK_END + 16;
+    MetadataFSM fsm;
+    fsm.init(bpe, V, 120);
+
+    auto argmax = [](const std::vector<float>& v) -> int {
+        return static_cast<int>(std::distance(v.begin(), std::max_element(v.begin(), v.end())));
+    };
+    auto step_forced = [&](int expected_tok, const char* label) -> bool {
+        std::vector<float> logits(V, 0.0f);
+        fsm.apply_mask(logits.data());
+        int chosen = argmax(logits);
+        if (chosen != expected_tok) {
+            return fail(std::string(label) + ": expected token " + std::to_string(expected_tok) +
+                        " ('" + fsm.decode_token(expected_tok) + "'), got " + std::to_string(chosen) +
+                        " ('" + fsm.decode_token(chosen) + "')");
+        }
+        fsm.update(chosen);
+        return true;
+    };
+
+    // Walk <think>\nbpm: 115\ncaption:
+    if (!step_forced(TOKEN_THINK, "THINK_TAG")) return false;
+    if (!step_forced(fsm.newline_tok, "THINK_NEWLINE")) return false;
+    for (int t : fsm.bpm_name) {
+        if (!step_forced(t, "BPM_NAME")) return false;
+    }
+    if (fsm.state != MetadataFSM::BPM_VALUE) {
+        return fail("expected BPM_VALUE after bpm:");
+    }
+    // (a) First token in BPM_VALUE MUST be YAML space ' ', not digit '1'
+    {
+        std::vector<float> logits(V, 0.0f);
+        fsm.apply_mask(logits.data());
+        if (logits[static_cast<unsigned char>('1')] > -1e8f) {
+            return fail("BPM_VALUE allowed digit without leading YAML space");
+        }
+        if (logits[static_cast<unsigned char>(' ')] < -1e8f) {
+            return fail("BPM_VALUE rejected leading YAML space");
+        }
+    }
+    for (char ch : std::string(" 115\n")) {
+        fsm.update(static_cast<unsigned char>(ch));
+    }
+    if (fsm.state != MetadataFSM::CAPTION_NAME) {
+        return fail("expected CAPTION_NAME after bpm: 115\\n");
+    }
+    for (int t : fsm.caption_name) {
+        if (!step_forced(t, "CAPTION_NAME")) return false;
+    }
+    if (fsm.state != MetadataFSM::CAPTION_VALUE) {
+        return fail("expected CAPTION_VALUE after caption:");
+    }
+
+    // (b) Feed caption ending with merged ".\n" token, followed by blank line "\n",
+    //     followed by indented continuation "  more.\n", then "genres: Folk\n", then "language:"
+    for (char ch : std::string(" Warm folk")) {
+        fsm.update(static_cast<unsigned char>(ch));
+    }
+    fsm.update(tok_dot_nl);
+    if (!fsm.caption_pending_newline) {
+        return fail("merged '.\\n' token failed to set caption_pending_newline");
+    }
+    // Blank line should keep awaiting next field/continuation without entering caption_ending
+    fsm.update(fsm.newline_tok);
+    if (fsm.caption_ending || !fsm.caption_pending_newline) {
+        return fail("blank line inside caption wrongly entered caption_ending");
+    }
+    // Indented continuation ending with merged ".\n"
+    for (char ch : std::string("  strings")) {
+        fsm.update(static_cast<unsigned char>(ch));
+    }
+    fsm.update(tok_dot_nl);
+    if (!fsm.caption_pending_newline) {
+        return fail("second merged '.\\n' token failed to set caption_pending_newline");
+    }
+
+    // (c) Unrecognized "genres: Folk\n" must recover cleanly back to CAPTION_VALUE
+    for (char ch : std::string("genres: Folk\n")) {
+        fsm.update(static_cast<unsigned char>(ch));
+    }
+    if (fsm.state != MetadataFSM::CAPTION_VALUE || fsm.caption_ending || !fsm.caption_pending_newline) {
+        return fail("genres: line left MetadataFSM in invalid state");
+    }
+
+    // (d) Now "language:" must transition to LANGUAGE_VALUE and BLOCK 'z' (as in "zxx") after space
+    for (char ch : std::string("language:")) {
+        fsm.update(static_cast<unsigned char>(ch));
+    }
+    if (fsm.state != MetadataFSM::LANGUAGE_VALUE) {
+        return fail("language: after genres: failed to enter LANGUAGE_VALUE");
+    }
+    fsm.update(static_cast<unsigned char>(' '));
+    {
+        std::vector<float> logits(V, 0.0f);
+        fsm.apply_mask(logits.data());
+        // 'z' is valid only for "zh", NOT "zxx"
+        fsm.update(static_cast<unsigned char>('z'));
+        std::fill(logits.begin(), logits.end(), 0.0f);
+        fsm.apply_mask(logits.data());
+        if (logits[static_cast<unsigned char>('x')] > -1e8f) {
+            return fail("LANGUAGE_VALUE allowed invalid 'zxx' prefix ('zx')");
+        }
+        if (logits[static_cast<unsigned char>('h')] < -1e8f) {
+            return fail("LANGUAGE_VALUE rejected valid 'zh' prefix");
+        }
+    }
+
+    // (e) Forced duration injection after merged ": " token must NOT emit double space
+    fsm.reset();
+    fsm.force_field(bpe, MetadataFSM::DURATION_VALUE, "10");
+    fsm.state = MetadataFSM::CAPTION_VALUE;
+    fsm.update(tok_dot_nl);
+    for (char ch : std::string("duration")) {
+        fsm.update(static_cast<unsigned char>(ch));
+    }
+    fsm.update(tok_colon_sp);
+    if (fsm.state != MetadataFSM::DURATION_VALUE) {
+        return fail("duration + merged ': ' failed to enter DURATION_VALUE");
+    }
+    std::string injected;
+    for (int step = 0; step < 3; ++step) {
+        std::vector<float> logits(V, 0.0f);
+        fsm.apply_mask(logits.data());
+        int chosen = argmax(logits);
+        injected += fsm.decode_token(chosen);
+        fsm.update(chosen);
+    }
+    if (injected != "10\n" || fsm.state != MetadataFSM::KEYSCALE_NAME) {
+        return fail("forced duration after merged ': ' emitted '" + injected + "' instead of '10\\n'");
+    }
+
+    // (f) Direct-conditioning task predicate parity
+    if (!is_direct_conditioning_task("cover") || !is_direct_conditioning_task("cover-nofsq") ||
+        !is_direct_conditioning_task("repaint") || !is_direct_conditioning_task("extract") ||
+        !is_direct_conditioning_task("complete") || !is_direct_conditioning_task("lego") ||
+        is_direct_conditioning_task("text2music")) {
+        return fail("is_direct_conditioning_task mismatch with upstream DIRECT_CONDITIONING_TASKS");
+    }
     return true;
 }
 
@@ -511,6 +686,7 @@ bool test_dit_cfg_interval_batch_parity_and_dcw() {
 int main() {
     if (!test_fsq_encode_residual_fsq_parity()) return 1;
     if (!test_understand_prompt_and_metadata_fsm()) return 1;
+    if (!test_metadata_fsm_yaml_spacing_and_merged_newline_regressions()) return 1;
     if (!test_dit_cfg_interval_batch_parity_and_dcw()) return 1;
     std::cout << "PASS: all audio quality regression tests passed\n";
     return 0;
