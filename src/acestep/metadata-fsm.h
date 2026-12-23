@@ -339,19 +339,6 @@ struct MetadataFSM {
             return;
         }
 
-        if (state == THINK_TAG) {
-            state    = (newline_tok >= 0) ? THINK_NEWLINE : BPM_NAME;
-            name_pos = 0;
-            value_acc.clear();
-            return;
-        }
-        if (state == THINK_NEWLINE) {
-            state    = BPM_NAME;
-            name_pos = 0;
-            value_acc.clear();
-            return;
-        }
-
         // Force opening <think>\n before the YAML metadata fields (matches Python FSM)
         if (state == THINK_TAG) {
             for (int v = 0; v < vocab_size; v++) {
@@ -489,6 +476,19 @@ struct MetadataFSM {
 
     void update(int token) {
         if (!enabled || state == CODES || state == DISABLED) {
+            return;
+        }
+
+        if (state == THINK_TAG) {
+            state    = (newline_tok >= 0) ? THINK_NEWLINE : BPM_NAME;
+            name_pos = 0;
+            value_acc.clear();
+            return;
+        }
+        if (state == THINK_NEWLINE) {
+            state    = BPM_NAME;
+            name_pos = 0;
+            value_acc.clear();
             return;
         }
 

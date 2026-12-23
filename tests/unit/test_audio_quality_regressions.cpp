@@ -86,11 +86,12 @@ bool test_fsq_encode_residual_fsq_parity() {
 // unit-test build_understand_prompt and MetadataFSM without a multi-GB GGUF.
 BPETokenizer make_byte_bpe() {
     BPETokenizer bpe{};
-    bpe_init_byte_tables(&bpe);
+    build_byte_encoder(bpe.byte2str);
     bpe.id_to_str.resize(256);
+    bpe.n_vocab = 256;
     for (int b = 0; b < 256; ++b) {
         bpe.id_to_str[b] = bpe.byte2str[b];
-        bpe.str_to_id[bpe.byte2str[b]] = b;
+        bpe.vocab[bpe.byte2str[b]] = b;
     }
     return bpe;
 }
@@ -267,8 +268,9 @@ struct SyntheticDiT {
         model.norm_out = make_1d(H);
         model.out_scale_shift = make_2d(H, 2);
         model.proj_out_w = make_2d(H, out_ch * P);
-        model.proj_out_b = make_1d(out_ch);
+        model.proj_out_b = make_1d(out_ch * P);
         model.null_condition_emb = make_1d(H, nce_type);
+        model.scalar_one = make_1d(1, GGML_TYPE_F32);
 
         wbuf = ggml_backend_alloc_ctx_tensors(wctx, model.backend);
         if (!wbuf) {
@@ -282,7 +284,7 @@ struct SyntheticDiT {
             const int64_t n = ggml_nelements(t);
             std::vector<float> vals(static_cast<size_t>(n));
             for (int64_t i = 0; i < n; ++i) {
-                vals[static_cast<size_t>(i)] = dist(rng);
+                vals[static_cast<size_t>(i)] = (t == model.scalar_one) ? 1.0f : dist(rng);
             }
             if (t->type == GGML_TYPE_F32) {
                 ggml_backend_tensor_set(t, vals.data(), 0, vals.size() * sizeof(float));
