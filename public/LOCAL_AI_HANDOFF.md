@@ -139,9 +139,10 @@ Bitte technische Verifikation und menschlichen Hörtest strikt trennen:
 Diese Punkte sind Nutzerhörbefunde und keine technische Messung oder
 Qualitätsfreigabe.
 
-- **Extract Die Gedanken sind frei:** Bis ungefähr 5 s ist Stille,
-  möglicherweise passend zur instrumentalfreien Anfangsphase. Bei den Stimmen
-  sind weiterhin leichte Artefakte und Musikanteile hörbar.
+- **Extract Die Gedanken sind frei:** Laut bekanntem Quellintro passt die
+  Ruhe bis ungefähr 5 s zur instrumentalfreien/ruhigen Anfangsphase; daraus
+  wird kein automatischer Filtererfolg abgeleitet. Bei den Stimmen sind
+  weiterhin leichte Artefakte und Musikanteile hörbar.
 - **Extract Sweet Dreams-Fixture:** Die Stimme wird als soweit gut erkannt
   wahrgenommen, aber weiterhin hörbare Begleitmusik oder andere Musikanteile
   bleiben um die Stimme. Die Fixture ist zudem semantisch zu prüfen; das
