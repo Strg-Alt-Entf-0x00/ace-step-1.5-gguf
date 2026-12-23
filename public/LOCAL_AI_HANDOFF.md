@@ -134,6 +134,31 @@ Bitte technische Verifikation und menschlichen Hörtest strikt trennen:
 - [ ] **`extract` Check** (*Die Gedanken sind frei* & *Sweet Dreams* mit `N/A` + `shift=1`): Technisches Ergebnis (Dauer, Peak, RMS, Intro-RMS 0–15 s) + separates **menschliches Hörurteil** durch den Nutzer.
 - [ ] **`cover-nofsq` Log-Check**: Bei `cover_noise_strength > 0` erscheint `recalculated_cover_steps=X/Y` klar im `[Init-Noise]`-Log.
 
+## 6. Menschliche Hörbefunde des lokalen Post-FSM-Laufs
+
+Diese Punkte sind Nutzerhörbefunde und keine technische Messung oder
+Qualitätsfreigabe.
+
+- **Extract Die Gedanken sind frei:** Bis ungefähr 5 s ist Stille,
+  möglicherweise passend zur instrumentalfreien Anfangsphase. Bei den Stimmen
+  sind weiterhin leichte Artefakte und Musikanteile hörbar.
+- **Extract Sweet Dreams-Fixture:** Die Stimme wird als soweit gut erkannt
+  wahrgenommen, aber weiterhin hörbare Begleitmusik oder andere Musikanteile
+  bleiben um die Stimme. Die Fixture ist zudem semantisch zu prüfen; das
+  Understand-Ergebnis war nicht ausreichend belastbar als Sweet-Dreams-Abgleich.
+- **Cover-NFSQ Die Gedanken sind frei:** Klingt dem Source-Output vergleichbar,
+  einschließlich Melodie und Lyrics, ungefähr so, wie ein menschlicher
+  Vergleich beurteilen kann.
+- **Text2Music 10 s:** Als Instrumental gehört; 9 s waren wahrnehmbar, keine
+  offensichtliche Beziehung zum Source-Dateivergleich wurde gehört. Im Rahmen
+  eines kurzen Instrumentaltests wurde die Qualität nicht als auffällig
+  unbrauchbar wahrgenommen.
+
+Für externe KI: Diese Befunde sind als Hinweise auf
+Quell-/Begleitmusik-Leak, Extract-Artefakte und Cover-Quellähnlichkeit zu
+verwenden. Keine Aussage „behoben“ oder „qualifiziert“ ableiten, bevor mehrere
+Quellen, Seeds und objektive sowie subjektive Vergleiche vorliegen.
+
 ### Offene Punkte nach erfolgreicher lokaler Verifikation
 1. Falls alles grün ist und der menschliche Hörtest passt: temporäre Übergabedateien unter `public/` vor dem finalen Release-Tag bereinigen (nicht als Code-Release-Artefakt ausliefern).
 2. Falls ein MSVC-Fehler, CUDA-Problem oder unerwarteter `understand`/`text2music`-Output auftritt: exaktes Build-/Case-Log + `*.stdout.log` + `*.stderr.log` zurückgeben.
