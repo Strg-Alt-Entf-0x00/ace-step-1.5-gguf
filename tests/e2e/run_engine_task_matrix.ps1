@@ -35,7 +35,9 @@ if ([Math]::Abs($sourceDuration - 30.0) -gt 0.01) {
     throw "The task matrix fixture must be exactly 30 seconds; got $sourceDuration seconds."
 }
 
-$caseDocument = Get-Content -LiteralPath $CasesFile -Raw | ConvertFrom-Json
+$caseDocument = [System.Text.Encoding]::UTF8.GetString(
+    [System.IO.File]::ReadAllBytes($CasesFile)
+) | ConvertFrom-Json
 if ($caseDocument.schema_version -ne 1 -or @($caseDocument.cases).Count -eq 0) {
     throw "Unsupported or empty test matrix: $CasesFile"
 }
