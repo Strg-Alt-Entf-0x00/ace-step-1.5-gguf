@@ -406,15 +406,21 @@ static int dit_ggml_generate(DiTGGML *           model,
         int                emb_n = (int) ggml_nelements(model->null_condition_emb);
         std::vector<float> null_emb(emb_n);
 
-        if (model->null_condition_emb->type == GGML_TYPE_BF16) {
-            std::vector<uint16_t> bf16_buf(emb_n);
-            ggml_backend_tensor_get(model->null_condition_emb, bf16_buf.data(), 0, emb_n * sizeof(uint16_t));
-            for (int i = 0; i < emb_n; i++) {
-                uint32_t w = (uint32_t) bf16_buf[i] << 16;
-                memcpy(&null_emb[i], &w, 4);
-            }
+        const ggml_type nce_type = model->null_condition_emb->type;
+        if (nce_type == GGML_TYPE_F32) {
+            ggml_backend_tensor_get(model->null_condition_emb, null_emb.data(), 0, (size_t) emb_n * sizeof(float));
         } else {
-            ggml_backend_tensor_get(model->null_condition_emb, null_emb.data(), 0, emb_n * sizeof(float));
+            const struct ggml_type_traits * traits = ggml_get_type_traits(nce_type);
+            if (!traits || !traits->to_float) {
+                fprintf(stderr, "[DiT] FATAL: unsupported null_condition_emb type %d\n", (int) nce_type);
+                static_graph_release(&dit_graph, model->sched);
+                ggml_free(ctx);
+                return -1;
+            }
+            const size_t         nbytes = ggml_nbytes(model->null_condition_emb);
+            std::vector<uint8_t> raw_buf(nbytes);
+            ggml_backend_tensor_get(model->null_condition_emb, raw_buf.data(), 0, nbytes);
+            traits->to_float(raw_buf.data(), null_emb.data(), emb_n);
         }
 
         if (dbg && dbg->enabled) {
@@ -480,9 +486,13 @@ static int dit_ggml_generate(DiTGGML *           model,
     }
     const bool dcw_active = (dcw_scaler > 0.0f || dcw_high_scaler > 0.0f) && !solver_info->injects_noise;
     const int  dcw_Tl     = (T + 1) / 2;
+    std::vector<float> dcw_xt_prev;
+    std::vector<float> dcw_vt_prev;
     std::vector<float> dcw_denoised;
     std::vector<float> dcw_tmp_xL, dcw_tmp_xH, dcw_tmp_yL, dcw_tmp_yH;
     if (dcw_active) {
+        dcw_xt_prev.resize(n_total);
+        dcw_vt_prev.resize(n_total);
         dcw_denoised.resize(n_per);
         dcw_tmp_xL.resize((size_t) dcw_Tl * Oc);
         dcw_tmp_xH.resize((size_t) dcw_Tl * Oc);
@@ -535,9 +545,8 @@ static int dit_ggml_generate(DiTGGML *           model,
         ggml_backend_tensor_set(t_input, input_buf.data(), 0, input_buf.size() * sizeof(float));
         static_graph_compute(&dit_graph, model->backend, model->sched, gf);
 
-        const float progress =
-            num_steps > 1 ? static_cast<float>(eval_step_idx) / static_cast<float>(num_steps - 1) : 1.0f;
-        const bool cfg_at_eval = do_cfg && progress >= cfg_interval_start && progress <= cfg_interval_end;
+        (void) eval_step_idx;
+        const bool cfg_at_eval = do_cfg && t_eval >= cfg_interval_start && t_eval <= cfg_interval_end;
         std::vector<APGMomentumBuffer> local_apg = apg_mbufs;
         velocity_out.resize(n_total);
         if (batch_cfg) {
@@ -731,8 +740,7 @@ static int dit_ggml_generate(DiTGGML *           model,
             dump_named(last_layer_name);
         }
 
-        const float cfg_progress = num_steps > 1 ? static_cast<float>(step) / (num_steps - 1) : 1.0f;
-        const bool  apply_cfg    = do_cfg && cfg_progress >= cfg_interval_start && cfg_progress <= cfg_interval_end;
+        const bool apply_cfg = do_cfg && t_curr >= cfg_interval_start && t_curr <= cfg_interval_end;
 
         // Read velocity output and apply CFG
         if (batch_cfg) {
@@ -847,6 +855,12 @@ static int dit_ggml_generate(DiTGGML *           model,
         } else {
             float t_next = schedule[step + 1];
 
+            // Stash pre-step state for DCW x0 estimate (matches upstream: denoised = xt - vt * t_curr)
+            if (dcw_active) {
+                memcpy(dcw_xt_prev.data(), xt.data(), (size_t) n_total * sizeof(float));
+                memcpy(dcw_vt_prev.data(), vt.data(), (size_t) n_total * sizeof(float));
+            }
+
             // Modular solver dispatch. The solver mutates xt in place.
             solver_state.step_index = step;
             SolverModelFn model_fn;
@@ -864,6 +878,8 @@ static int dit_ggml_generate(DiTGGML *           model,
             }
 
             // DCW: Differential Correction in Wavelet domain (CVPR 2026).
+            // Matches upstream dcw_correction.py: no 20/num_steps multiplier, and
+            // denoised = xt_before_step - vt_before_step * t_curr.
             if (dcw_active) {
                 bool is_low    = (strcmp(dcw_mode, "low") == 0);
                 bool is_high   = (strcmp(dcw_mode, "high") == 0);
@@ -872,16 +888,15 @@ static int dit_ggml_generate(DiTGGML *           model,
                 if (!is_low && !is_high && !is_double && !is_pix) {
                     is_low = true;
                 }
-                const float dcw_step_norm = num_steps > 1 ? 20.0f / static_cast<float>(num_steps) : 1.0f;
-                float s_low      = t_curr * dcw_scaler * dcw_step_norm;
-                float s_high     = (1.0f - t_curr) * dcw_scaler * dcw_step_norm;
-                float s_double_h = (1.0f - t_curr) * dcw_high_scaler * dcw_step_norm;
-                float s_pix      = dcw_scaler * dcw_step_norm;
+                float s_low      = t_curr * dcw_scaler;
+                float s_high     = (1.0f - t_curr) * dcw_scaler;
+                float s_double_h = (1.0f - t_curr) * dcw_high_scaler;
+                float s_pix      = dcw_scaler;
                 for (int b = 0; b < N; b++) {
-                    const float * xt_b = xt.data() + (size_t) b * n_per;
-                    const float * vt_b = vt.data() + (size_t) b * n_per;
+                    const float * xt_prev_b = dcw_xt_prev.data() + (size_t) b * n_per;
+                    const float * vt_prev_b = dcw_vt_prev.data() + (size_t) b * n_per;
                     for (int i = 0; i < n_per; i++) {
-                        dcw_denoised[i] = xt_b[i] - vt_b[i] * t_next;
+                        dcw_denoised[i] = xt_prev_b[i] - vt_prev_b[i] * t_curr;
                     }
                     float * xt_bw = xt.data() + (size_t) b * n_per;
                     if (is_low) {

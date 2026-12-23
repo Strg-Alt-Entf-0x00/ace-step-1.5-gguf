@@ -690,19 +690,17 @@ const DiTMeta * store_dit_meta(ModelStore * s, const char * dit_path) {
         int          emb_n = (int) ggml_nelements(nce_meta);
         const void * raw   = gf_get_data(gf, "null_condition_emb");
         meta->null_cond_cpu.resize(emb_n);
-        if (nce_meta->type == GGML_TYPE_BF16) {
-            const uint16_t * src = (const uint16_t *) raw;
-            for (int i = 0; i < emb_n; i++) {
-                uint32_t w = (uint32_t) src[i] << 16;
-                memcpy(&meta->null_cond_cpu[i], &w, 4);
-            }
-        } else if (nce_meta->type == GGML_TYPE_F32) {
-            memcpy(meta->null_cond_cpu.data(), raw, emb_n * sizeof(float));
+        if (nce_meta->type == GGML_TYPE_F32) {
+            memcpy(meta->null_cond_cpu.data(), raw, (size_t) emb_n * sizeof(float));
         } else {
-            fprintf(stderr, "[Store] FATAL: null_condition_emb unexpected type %d\n", nce_meta->type);
-            gf_close(&gf);
-            delete meta;
-            return nullptr;
+            const struct ggml_type_traits * traits = ggml_get_type_traits(nce_meta->type);
+            if (!traits || !traits->to_float) {
+                fprintf(stderr, "[Store] FATAL: null_condition_emb unexpected type %d\n", nce_meta->type);
+                gf_close(&gf);
+                delete meta;
+                return nullptr;
+            }
+            traits->to_float(raw, meta->null_cond_cpu.data(), emb_n);
         }
     }
     gf_close(&gf);

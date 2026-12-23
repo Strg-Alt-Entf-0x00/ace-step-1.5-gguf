@@ -99,7 +99,9 @@
       "seed": 20261225,
       "thinking": false,
       "instrumental": false,
+      "vocal_language": "de",
       "caption": "Rearrange this German folk song as a warm acoustic folk performance while retaining its recognizable melody and structure.",
+      "lyrics": "[Verse 1]\nDie Gedanken sind frei,\nwer kann sie erraten,\nsie fliehen vorbei\nwie naechtliche Schatten.\nKein Mensch kann sie wissen,\nkein Jaeger erschiessen.\nEs bleibet dabei:\nDie Gedanken sind frei.",
       "audio_cover_strength": 0.7,
       "cover_noise_strength": 0.1
     },
@@ -122,11 +124,13 @@
       "seed": 20261226,
       "thinking": false,
       "instrumental": false,
+      "vocal_language": "de",
       "caption": "Rearrange this German folk song gently and preserve the source melody and vocal character.",
+      "lyrics": "[Verse 1]\nDie Gedanken sind frei,\nwer kann sie erraten,\nsie fliehen vorbei\nwie naechtliche Schatten.\nKein Mensch kann sie wissen,\nkein Jaeger erschiessen.\nEs bleibet dabei:\nDie Gedanken sind frei.",
       "audio_cover_strength": 1
     },
     {
-      "id": "repaint-inpaint__turbo-q8_0__region-08-18s__auto-mask__seed-20261227",
+      "id": "repaint-inpaint__turbo-q8_0__region-08-18s__explicit-mask__seed-20261227",
       "operation": "generate",
       "task_type": "repaint",
       "models": {
@@ -143,14 +147,16 @@
       "seed": 20261227,
       "thinking": false,
       "instrumental": false,
+      "vocal_language": "de",
       "caption": "Repaint the selected section of this German folk song as a warm acoustic folk performance.",
+      "lyrics": "[Verse 1]\nDie Gedanken sind frei,\nwer kann sie erraten,\nsie fliehen vorbei\nwie naechtliche Schatten.\nKein Mensch kann sie wissen,\nkein Jaeger erschiessen.\nEs bleibet dabei:\nDie Gedanken sind frei.",
       "repainting_start": 8,
       "repainting_end": 18,
-      "chunk_mask_mode": "auto",
+      "chunk_mask_mode": "explicit",
       "repaint_mode": "balanced"
     },
     {
-      "id": "repaint-outpaint__turbo-q8_0__source-end-plus-10s__auto-mask__seed-20261228",
+      "id": "repaint-outpaint__turbo-q8_0__source-end-plus-10s__explicit-mask__seed-20261228",
       "operation": "generate",
       "task_type": "repaint",
       "models": {
@@ -167,20 +173,22 @@
       "seed": 20261228,
       "thinking": false,
       "instrumental": false,
+      "vocal_language": "de",
       "caption": "Continue this German folk song beyond the source ending with a natural acoustic resolution.",
+      "lyrics": "[Verse 1]\nDie Gedanken sind frei,\nwer kann sie erraten,\nsie fliehen vorbei\nwie naechtliche Schatten.\nKein Mensch kann sie wissen,\nkein Jaeger erschiessen.\nEs bleibet dabei:\nDie Gedanken sind frei.",
       "repainting_start_from_source_end": true,
       "repainting_end_offset_seconds": 10,
-      "chunk_mask_mode": "auto",
+      "chunk_mask_mode": "explicit",
       "repaint_mode": "balanced"
     },
     {
-      "id": "extract__sft-q8_0__vocals__source-30s__steps-50__seed-20261229",
+      "id": "extract__base-q8_0__vocals__source-30s__steps-50__seed-20261229",
       "operation": "generate",
       "task_type": "extract",
       "models": {
         "lm": "acestep-5Hz-lm-1.7B-Q8_0.gguf",
         "text_encoder": "Qwen3-Embedding-0.6B-Q8_0.gguf",
-        "dit": "acestep-v15-sft-Q8_0.gguf",
+        "dit": "acestep-v15-base-Q8_0.gguf",
         "vae": "vae-BF16.gguf"
       },
       "source_audio": true,
@@ -212,19 +220,19 @@
       "track": "drums",
       "repainting_start": 10,
       "repainting_end": 20,
-      "chunk_mask_mode": "auto"
+      "chunk_mask_mode": "explicit"
     },
     {
-      "id": "complete__sft-q8_0__vocals__from-extract__steps-50__seed-20261231",
+      "id": "complete__base-q8_0__vocals__from-extract__steps-50__seed-20261231",
       "operation": "generate",
       "task_type": "complete",
       "models": {
         "lm": "acestep-5Hz-lm-1.7B-Q8_0.gguf",
         "text_encoder": "Qwen3-Embedding-0.6B-Q8_0.gguf",
-        "dit": "acestep-v15-sft-Q8_0.gguf",
+        "dit": "acestep-v15-base-Q8_0.gguf",
         "vae": "vae-BF16.gguf"
       },
-      "input_case_id": "extract__sft-q8_0__vocals__source-30s__steps-50__seed-20261229",
+      "input_case_id": "extract__base-q8_0__vocals__source-30s__steps-50__seed-20261229",
       "source_audio": true,
       "duration_seconds": 30,
       "inference_steps": 50,

@@ -893,9 +893,9 @@ void set_tensor_type(
         tensor.output_type = GGML_TYPE_BF16;
         return;
     }
-    if (quantization != ConverterQuantization::q8_0 && tensor.shape.size() == 1) {
+    if (tensor.shape.size() == 1) {
         log_message(logger, ConverterLogLevel::info,
-            tensor.name + ": kept BF16 (K-quant leaves vectors in BF16)");
+            tensor.name + ": kept BF16 (1D norm/bias vectors are not block-quantized)");
         tensor.output_type = GGML_TYPE_BF16;
         return;
     }

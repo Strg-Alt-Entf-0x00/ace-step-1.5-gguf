@@ -254,6 +254,61 @@ int main() {
             require(got_bf16[3] == 0xbf81u, "BF16 RTNE failed on negative value");
         }
 
+        // Verify Q8_0 keeps 1D norm/bias vectors in BF16 while quantizing 2D matrices to Q8_0
+        {
+            const auto norm_root = root / "python-norm-1d";
+            const auto norm_out  = root / "gguf-norm-1d";
+            const auto norm_dir  = norm_root / "core" / "vae";
+            std::filesystem::create_directories(norm_dir);
+            {
+                std::ofstream config(norm_dir / "config.json", std::ios::binary);
+                config << R"({"hidden_size":64})";
+            }
+            const std::string hdr =
+                R"({"weight":{"dtype":"F32","shape":[2,64],"data_offsets":[0,512]},"norm.weight":{"dtype":"F32","shape":[64],"data_offsets":[512,768]}})";
+            std::ofstream st(norm_dir / "model.safetensors", std::ios::binary);
+            write_u64_le(st, hdr.size());
+            st.write(hdr.data(), static_cast<std::streamsize>(hdr.size()));
+            for (std::uint32_t i = 0; i < 192; ++i) {
+                const float value = 1.0f + static_cast<float>(i) / 128.0f;
+                const auto bits = std::bit_cast<std::uint32_t>(value);
+                for (unsigned int shift = 0; shift < 32; shift += 8) {
+                    st.put(static_cast<char>((bits >> shift) & 0xff));
+                }
+            }
+            st.close();
+
+            acestep::ConverterOptions q8_opts;
+            q8_opts.model_name   = "vae";
+            q8_opts.input_root   = norm_root;
+            q8_opts.output_root  = norm_out;
+            q8_opts.quantization = acestep::ConverterQuantization::q8_0;
+            const auto q8_res = acestep::convert_model(q8_opts);
+            require(q8_res.has_value() && q8_res->converted, "q8_0 conversion of 1D norm fixture failed");
+
+            gguf_init_params gp{};
+            gp.no_alloc = true;
+            ggml_context *gctx = nullptr;
+            gp.ctx = &gctx;
+            const std::string q8_path = q8_res->output_path.string();
+            gguf_context *gf = gguf_init_from_file(q8_path.c_str(), gp);
+            require(gf != nullptr, "cannot read back q8_0 1D norm GGUF");
+            bool found_weight = false;
+            bool found_norm = false;
+            for (std::int64_t i = 0; i < gguf_get_n_tensors(gf); ++i) {
+                const std::string name = gguf_get_tensor_name(gf, i);
+                if (name == "weight") {
+                    found_weight = (gguf_get_tensor_type(gf, i) == GGML_TYPE_Q8_0);
+                } else if (name == "norm.weight") {
+                    found_norm = (gguf_get_tensor_type(gf, i) == GGML_TYPE_BF16);
+                }
+            }
+            gguf_free(gf);
+            if (gctx) ggml_free(gctx);
+            require(found_weight, "2D matrix was not quantized to Q8_0");
+            require(found_norm, "1D norm.weight was not kept in BF16 under Q8_0");
+        }
+
         const auto invalid = acestep::converter_preset_jobs("unknown");
         require(!invalid.has_value(), "unknown preset was accepted");
         std::filesystem::remove_all(root);

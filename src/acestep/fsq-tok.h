@@ -40,16 +40,20 @@ struct TokGGML {
 };
 
 // FSQ encode: 6 raw values from project_in -> flat integer index
-// Matches Python vector_quantize_pytorch FSQ.symmetry_preserving_bound() + codes_to_indices()
-// QL(x) = 2/(L-1) * floor((L-1)*(tanh(x)+1)/2 + 0.5) - 1
-// code = floor((L-1) * (tanh(x) + 1) / 2 + 0.5)  ->  integer [0, L-1]
+// Matches Python vector_quantize_pytorch>=1.27.15 ResidualFSQ defaults:
+//   preserve_symmetry = True, bound_hard_clamp = True,
+//   soft_clamp_input_value = 1 + 1 / (L - 1)
+//   z = tanh(x / c) * c, clamped = clamp(z, -1, 1)
+//   code = floor((L - 1) * (clamped + 1) / 2 + 0.5)  ->  integer [0, L-1]
 static int fsq_encode_index(const float * raw_vals) {
     int index = 0;
     int mult  = 1;
     for (int d = 0; d < FSQ_NDIMS; d++) {
-        int   L    = FSQ_LEVELS[d];
-        float t    = tanhf(raw_vals[d]);
-        int   code = (int) floorf((float) (L - 1) * (t + 1.0f) / 2.0f + 0.5f);
+        int   L       = FSQ_LEVELS[d];
+        float c       = 1.0f + 1.0f / (float) (L - 1);
+        float z       = tanhf(raw_vals[d] / c) * c;
+        float clamped = fmaxf(-1.0f, fminf(1.0f, z));
+        int   code    = (int) floorf((float) (L - 1) * (clamped + 1.0f) / 2.0f + 0.5f);
         if (code < 0) {
             code = 0;
         }

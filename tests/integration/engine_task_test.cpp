@@ -284,7 +284,7 @@ std::string json_escape(const std::string& value) {
 }
 
 void print_failure(const std::string& error) {
-    std::cout << "RESULT {\"status\":\"failed\",\"error\":\""
+    std::cout << "RESULT {\"status\":\"failed\",\"technical_status\":\"failed\",\"quality_status\":\"not_assessed\",\"error\":\""
               << json_escape(error) << "\"}\n";
 }
 
@@ -304,9 +304,12 @@ void print_generation_result(const std::string& case_id,
         std::abs(metrics.duration_seconds - expected_duration) <= tolerance;
     const bool audio_ok = metrics.non_finite_samples == 0 &&
         metrics.rms > 1.0e-5 && metrics.clipped_samples == 0 && duration_ok;
+    const char* tech_status = audio_ok ? "passed" : "review";
     std::cout << std::fixed << std::setprecision(6)
-              << "RESULT {\"status\":\"" << (audio_ok ? "passed" : "review")
-              << "\",\"case_id\":\"" << json_escape(case_id)
+              << "RESULT {\"status\":\"" << tech_status
+              << "\",\"technical_status\":\"" << tech_status
+              << "\",\"quality_status\":\"not_assessed\""
+              << ",\"case_id\":\"" << json_escape(case_id)
               << "\",\"operation\":\"generate\",\"task_type\":\""
               << json_escape(task)
               << "\",\"duration_seconds\":" << metrics.duration_seconds
@@ -342,7 +345,7 @@ void print_understand_result(const std::string& case_id,
             std::count(result.audio_codes.begin(), result.audio_codes.end(), ','));
     }
     std::cout << std::fixed << std::setprecision(3)
-              << "RESULT {\"status\":\"passed\",\"case_id\":\""
+              << "RESULT {\"status\":\"passed\",\"technical_status\":\"passed\",\"quality_status\":\"not_assessed\",\"case_id\":\""
               << json_escape(case_id)
               << "\",\"operation\":\"understand\",\"duration_seconds\":"
               << result.duration_seconds
@@ -411,6 +414,7 @@ int main(int argc, char** argv) {
         options.max_batch = 1;
         options.keep_loaded = false;
         options.use_flash_attention = get_boolean(root, "use_flash_attention", true);
+        options.use_batch_cfg = get_boolean(root, "use_batch_cfg", true);
         acestep::Engine engine(std::move(paths), options);
 
         const auto load_start = std::chrono::steady_clock::now();
@@ -477,6 +481,7 @@ int main(int argc, char** argv) {
         request.shift = static_cast<float>(get_number(root, "shift", 3.0));
         request.seed = get_integer(root, "seed", 20261222);
         request.thinking = get_boolean(root, "thinking", false);
+        request.dcw_enabled = get_boolean(root, "dcw_enabled", request.dcw_enabled);
         request.use_constrained_decoding =
             get_boolean(root, "use_constrained_decoding", true);
         request.audio_cover_strength = static_cast<float>(

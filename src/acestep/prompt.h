@@ -359,7 +359,6 @@ static std::vector<int> build_understand_prompt(BPETokenizer & bpe, const int * 
     for (int i = 0; i < n_codes; i++) {
         ids.push_back(AUDIO_CODE_BASE + codes[i]);
     }
-    append("\n");
     ids.push_back(TOKEN_IM_END);
     append("\n");
     ids.push_back(TOKEN_IM_START);

@@ -40,6 +40,8 @@ struct PrefixTree {
 // Metadata FSM (constrained decoding for CoT fields)
 struct MetadataFSM {
     enum State {
+        THINK_TAG,
+        THINK_NEWLINE,
         BPM_NAME,
         BPM_VALUE,
         CAPTION_NAME,
@@ -72,6 +74,7 @@ struct MetadataFSM {
     std::vector<int> keyscale_name, language_name, timesig_name;
     PrefixTree       bpm_tree, duration_tree, keyscale_tree, language_tree, timesig_tree;
     int              newline_tok   = -1;
+    int              think_tok     = TOKEN_THINK;
     int              think_end_tok = TOKEN_THINK_END;
     int              vocab_size    = 0;
 
@@ -218,13 +221,13 @@ struct MetadataFSM {
                 bpm_tree.nodes.size(), duration_tree.nodes.size(), keyscale_tree.nodes.size(),
                 language_tree.nodes.size(), timesig_tree.nodes.size());
         enabled  = true;
-        state    = BPM_NAME;
+        state    = THINK_TAG;
         name_pos = 0;
         value_acc.clear();
     }
 
     void reset() {
-        state                   = BPM_NAME;
+        state                   = THINK_TAG;
         name_pos                = 0;
         caption_pending_newline = false;
         caption_ending          = false;
@@ -333,6 +336,39 @@ struct MetadataFSM {
 
     void apply_mask(float * logits) {
         if (!enabled || state == CODES || state == DISABLED) {
+            return;
+        }
+
+        if (state == THINK_TAG) {
+            state    = (newline_tok >= 0) ? THINK_NEWLINE : BPM_NAME;
+            name_pos = 0;
+            value_acc.clear();
+            return;
+        }
+        if (state == THINK_NEWLINE) {
+            state    = BPM_NAME;
+            name_pos = 0;
+            value_acc.clear();
+            return;
+        }
+
+        // Force opening <think>\n before the YAML metadata fields (matches Python FSM)
+        if (state == THINK_TAG) {
+            for (int v = 0; v < vocab_size; v++) {
+                if (v != think_tok) {
+                    logits[v] = -1e9f;
+                }
+            }
+            return;
+        }
+        if (state == THINK_NEWLINE) {
+            if (newline_tok >= 0) {
+                for (int v = 0; v < vocab_size; v++) {
+                    if (v != newline_tok) {
+                        logits[v] = -1e9f;
+                    }
+                }
+            }
             return;
         }
 

@@ -83,6 +83,8 @@ foreach ($case in $caseDocument.cases) {
             $caseReports.Add([pscustomobject]@{
                 case_id = $caseId
                 status = 'blocked'
+                technical_status = 'blocked'
+                quality_status = 'not_assessed'
                 error = "Required earlier case did not produce output: $inputCaseId"
             })
             continue
@@ -208,6 +210,8 @@ foreach ($case in $caseDocument.cases) {
     $report = [ordered]@{
         case_id = $caseId
         status = $status
+        technical_status = $status
+        quality_status = 'not_assessed'
         error = $failure
         exit_code = $exitCode
         elapsed_seconds = [Math]::Round($timer.Elapsed.TotalSeconds, 3)
@@ -226,14 +230,17 @@ foreach ($case in $caseDocument.cases) {
         [System.Text.UTF8Encoding]::new($false)
     )
     $caseReports.Add([pscustomobject]$report)
-    Write-Output ("{0}: {1} ({2}s)" -f $caseId, $status, $report.elapsed_seconds)
+    Write-Output ("{0}: technical={1} quality=not_assessed ({2}s)" -f $caseId, $status, $report.elapsed_seconds)
 }
 
+$suiteStatus = if ($failed) { 'failed' } else { 'passed' }
 $suiteReport = [ordered]@{
     schema_version = 1
     run_id = $runId
     captured_at_utc = [DateTime]::UtcNow.ToString('o')
-    status = if ($failed) { 'failed' } else { 'passed' }
+    status = $suiteStatus
+    technical_status = $suiteStatus
+    quality_status = 'not_assessed'
     host = [ordered]@{
         os = [System.Runtime.InteropServices.RuntimeInformation]::OSDescription
         processor_count = [Environment]::ProcessorCount

@@ -501,6 +501,9 @@ std::expected<UnderstandingResult, std::string> Engine::understand(
 
     AceRequest input;
     request_init(&input);
+    input.lm_temperature = 0.3f;
+    input.lm_top_p = 1.0f;
+    input.lm_top_k = 0;
     request_resolve_lm_seed(&input);
     AceRequest output;
     const int length = static_cast<int>(normalized_audio.interleaved_stereo.size() / 2);

@@ -276,6 +276,17 @@ int ops_resolve_params(const AceSynth * ctx, const AceRequest * reqs, int batch_
         s.shift = ctx->meta->is_turbo ? 3.0f : 1.0f;
     }
 
+    // Upstream ACE-Step 1.5 enables DCW by default for Turbo models only and
+    // disables it for Base/SFT (50-step schedules have small early dt where DCW
+    // pushes the low-frequency band backwards against the flow update).
+    if (!ctx->meta->is_turbo && (s.rr.dcw_scaler > 0.0f || s.rr.dcw_high_scaler > 0.0f)) {
+        fprintf(stderr,
+                "[Resolve-Params] Disabling DCW on non-turbo model "
+                "(upstream enables DCW on Turbo only).\n");
+        s.rr.dcw_scaler      = 0.0f;
+        s.rr.dcw_high_scaler = 0.0f;
+    }
+
     // Audio codes: parse once per request and stash in s.per_codes so
     // ops_build_context does not have to re-parse. Also records the longest
     // set (drives s.T) and whether any batch item carries codes at all.

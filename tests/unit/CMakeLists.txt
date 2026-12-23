@@ -46,6 +46,14 @@ if(MSVC)
 endif()
 add_test(NAME acestep_graph_optimizations_test COMMAND acestep_graph_optimizations_test)
 
+add_executable(acestep_audio_quality_regressions_test test_audio_quality_regressions.cpp)
+target_link_libraries(acestep_audio_quality_regressions_test PRIVATE acestep::core)
+target_include_directories(acestep_audio_quality_regressions_test PRIVATE "${PROJECT_SOURCE_DIR}/src/acestep")
+if(MSVC)
+	target_compile_definitions(acestep_audio_quality_regressions_test PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
+endif()
+add_test(NAME acestep_audio_quality_regressions_test COMMAND acestep_audio_quality_regressions_test)
+
 set(ACESTEP_TEST_RUNTIME_DLLS)
 foreach(ACESTEP_RUNTIME_TARGET ggml yyjson ggml-base ggml-cpu ggml-cuda ggml-vulkan)
 	if(TARGET ${ACESTEP_RUNTIME_TARGET})
@@ -89,6 +97,7 @@ foreach(ACESTEP_TEST_TARGET
 	acestep_cache_budget_test
 	acestep_bpe_utf8_test
 	acestep_graph_optimizations_test
+	acestep_audio_quality_regressions_test
 )
 	add_custom_command(TARGET ${ACESTEP_TEST_TARGET} POST_BUILD
 		COMMAND ${CMAKE_COMMAND} -E copy_if_different
@@ -129,7 +138,8 @@ foreach(ACESTEP_TEST_NAME
 		acestep_philox_test
 		acestep_cache_budget_test
 		acestep_bpe_utf8_test
-		acestep_graph_optimizations_test)
+		acestep_graph_optimizations_test
+		acestep_audio_quality_regressions_test)
 	set_tests_properties(${ACESTEP_TEST_NAME} PROPERTIES
 		ENVIRONMENT "PATH=${ACESTEP_TEST_RUNTIME_PATH_STRING};$ENV{PATH}")
 endforeach()
