@@ -127,10 +127,60 @@ Zusätzlicher `understand`- & `extract`-Kontrolllauf auf *Sweet Dreams* (mit fri
 
 Bitte technische Verifikation und menschlichen Hörtest strikt trennen:
 
-- [ ] **MSVC CPU (`build.ps1 -Profile CPU`)**: Exit-Code + CTest-Zusammenfassung (alle Tests inkl. `acestep_audio_quality_regressions_test`).
-- [ ] **MSVC CUDA (`build.ps1 -Profile CUDA`)**: Exit-Code + CTest-Zusammenfassung.
-- [ ] **`text2music` (`thinking=true`) Log-Check**: Im `[fill Batch0]`-Block stehen jetzt saubere YAML-Leerzeichen (`bpm: ...`, `duration: 10`, `keyscale: ...`, `language: ...`, `timesignature: ...`) und `duration` wird exakt auf den vorgegebenen Wert gezwungen.
-- [ ] **`understand` Log-Check** (*Die Gedanken sind frei* & *Sweet Dreams*): Kein ungültiges `vocal_language: "zxx"` mehr; `vocal_language` liegt strikt in `VALID_LANGUAGES`; keine verschluckten YAML-Felder in `caption`.
+- [x] **MSVC CPU (`build.ps1 -Profile CPU`)**: Lokal ausgeführt; Exit 0, 11/11 CTests und Package-Consumer 1/1 bestanden.
+- [x] **MSVC CUDA (`build.ps1 -Profile CUDA`)**: Lokal ausgeführt; Exit 0, 11/11 CTests und Package-Consumer 1/1 bestanden.
+- [x] **`text2music` (`thinking=true`) Log-Check**: Saubere YAML-Leerzeichen und `duration: 10` wurden im Post-FSM-Lauf erzeugt.
+- [x] **`understand` Log-Check** (*Die Gedanken sind frei* & *Sweet Dreams*): Neue RESULT-Zeilen enthalten kein `zxx`; das Sweet-Dreams-Ergebnis ist semantisch zur Fixture abzugleichen.
+- [ ] **`extract` Check** (*Die Gedanken sind frei* & *Sweet Dreams* mit `N/A` + `shift=1`): Technisches Ergebnis (Dauer, Peak, RMS, Intro-RMS 0–15 s) + separates **menschliches Hörurteil** durch den Nutzer.
+- [ ] **`cover-nofsq` Log-Check**: Bei `cover_noise_strength > 0` erscheint `recalculated_cover_steps=X/Y` klar im `[Init-Noise]`-Log.
+
+### 5.1 Technische Auszüge des Post-FSM-Laufs
+
+**CUDA-Status**
+
+```text
+nvcc: CUDA 13.3.73
+.\build.ps1 -Profile CUDA: exit=0
+CTest: 100% tests passed, 0 tests failed out of 11
+Package-Consumer: 100% tests passed, 0 tests failed out of 1
+Build finished [exit=0]
+```
+
+**Text2Music `[fill Batch0]`**
+
+```text
+[LM-Phase1 Batch0] seed=20261222, 109 tokens
+[fill Batch0] seed=20261222:
+<think>
+bpm: 81
+...
+duration: 10
+keyscale: D major
+language: unknown
+timesignature: 2
+</think>
+```
+
+**Understand RESULT-Zeilen**
+
+Die Gedanken sind frei:
+
+```text
+RESULT {"status":"passed","technical_status":"passed","quality_status":"not_assessed","case_id":"understand__source-audio","operation":"understand","duration_seconds":30.000,"bpm":115,"keyscale":"D minor","timesignature":"3","vocal_language":"unknown","lyrics":"[Instrumental]",...,"audio_codes_count":150,...}
+```
+
+Sweet Dreams-Fixture:
+
+```text
+RESULT {"status":"passed","technical_status":"passed","quality_status":"not_assessed","case_id":"understand__source-audio","operation":"understand","duration_seconds":30.000,"bpm":125,"keyscale":"D major","timesignature":"4","vocal_language":"en",...,"audio_codes_count":150,...}
+```
+
+Die beiden Zeilen enthalten kein `zxx`. Das Sweet-Dreams-RESULT muss wegen
+der möglicherweise nicht belastbaren Fixture-/Ausschnittszuordnung getrennt
+von einer bestätigten Sweet-Dreams-Erkennung bewertet werden.
+
+### Noch offene Abnahmesicht
+
 - [ ] **`extract` Check** (*Die Gedanken sind frei* & *Sweet Dreams* mit `N/A` + `shift=1`): Technisches Ergebnis (Dauer, Peak, RMS, Intro-RMS 0–15 s) + separates **menschliches Hörurteil** durch den Nutzer.
 - [ ] **`cover-nofsq` Log-Check**: Bei `cover_noise_strength > 0` erscheint `recalculated_cover_steps=X/Y` klar im `[Init-Noise]`-Log.
 
